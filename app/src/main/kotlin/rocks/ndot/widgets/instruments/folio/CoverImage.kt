@@ -1,5 +1,7 @@
 package rocks.ndot.widgets.instruments.folio
 
+import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.compose.animation.core.animateFloatAsState
@@ -62,6 +64,62 @@ import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 
+
+object BookCoverImageLoader {
+    private val memoryCache = object : android.util.LruCache<String, Bitmap>(64) {
+        override fun sizeOf(key: String, value: Bitmap): Int {
+            return value.byteCount / 1024
+        }
+    }
+
+    fun evictBook(bookId: String) {
+        memoryCache.snapshot().keys.filter { it.startsWith("${bookId}_") }.forEach(memoryCache::remove)
+        CoverImageCache.evictBook(bookId)
+    }
+
+    suspend fun loadShelfCoverBitmap(
+        context: Context,
+        book: BookItem,
+        targetWidthPx: Int,
+        targetHeightPx: Int
+    ): Bitmap? {
+        val cacheKey = "${book.id}_SHELF_COVER_${targetWidthPx}x${targetHeightPx}"
+        val cached = memoryCache.get(cacheKey)
+        if (cached != null && !cached.isRecycled) return cached
+
+        return withContext(Dispatchers.IO) {
+            val file = book.resolveCoverFile(context) ?: return@withContext null
+            if (!file.exists()) return@withContext null
+            try {
+                val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(file.absolutePath, boundsOpts)
+                val srcW = boundsOpts.outWidth
+                val srcH = boundsOpts.outHeight
+                if (srcW <= 0 || srcH <= 0) return@withContext null
+
+                val reqW = targetWidthPx * 2
+                val reqH = targetHeightPx * 2
+                var inSample = 1
+                while ((srcW / (inSample * 2)) >= reqW && (srcH / (inSample * 2)) >= reqH) {
+                    inSample *= 2
+                }
+
+                val decodeOpts = BitmapFactory.Options().apply {
+                    inSampleSize = inSample
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                val decoded = BitmapFactory.decodeFile(file.absolutePath, decodeOpts)
+                if (decoded != null) {
+                    memoryCache.put(cacheKey, decoded)
+                }
+                decoded
+            } catch (_: Throwable) {
+                null
+            }
+        }
+    }
+}
+
 object CoverImageCache {
     private val maxMemory = (Runtime.getRuntime().maxMemory() / 1024).toInt()
     private val cacheSize = (maxMemory / 8).coerceAtLeast(1024)
@@ -73,6 +131,9 @@ object CoverImageCache {
     }
 
     fun get(key: String): ImageBitmap? = lru.get(key)
+    fun evictBook(bookId: String) {
+        lru.snapshot().keys.filter { it.contains(bookId, ignoreCase = true) }.forEach(lru::remove)
+    }
     fun put(key: String, bitmap: ImageBitmap) {
         lru.put(key, bitmap)
     }
@@ -183,7 +244,7 @@ fun CoverImage(
                 )
             }
     ) {
-        val isFinishedBook = book.status == BookStatus.COMPLETED || book.rating > 0 || (book.totalPages > 0 && book.currentPage >= book.totalPages)
+        val isFinishedBook = book.isCompletedBook
         val shouldShowProgressBar = showProgressBar && !isFinishedBook
         val bitmap = loadedBitmap
         if (bitmap != null) {

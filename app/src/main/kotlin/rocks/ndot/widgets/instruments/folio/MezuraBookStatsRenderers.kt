@@ -75,6 +75,7 @@ fun MezuraBookStatsCardRenderer(
         Image(
             bitmap = bmp.asImageBitmap(),
             contentDescription = style.displayTitle,
+            filterQuality = androidx.compose.ui.graphics.FilterQuality.High,
             modifier = modifier.fillMaxSize(),
             contentScale = ContentScale.Fit
         )
@@ -518,7 +519,7 @@ private fun DrawScope.drawEmbossedMezuraLibrarySeal(
         drawLine(tintColor, Offset(x1, y1), Offset(x2, y2), strokeWidth = 0.7f * s)
     }
     val argb = tintColor.toArgb()
-    drawNativeText("MEZURA", cx, cy - 8f * s, 7.5f * s, argb, isBold = true, isSerif = true, align = Paint.Align.CENTER, letterSpacingEm = 0.18f)
+    drawNativeText(rocks.ndot.widgets.BuildConfig.READING_APP_NAME.uppercase(java.util.Locale.ROOT), cx, cy - 8f * s, 7.5f * s, argb, isBold = true, isSerif = true, align = Paint.Align.CENTER, letterSpacingEm = 0.18f)
     drawNativeText("LIBRARY", cx, cy + 2f * s, 7.5f * s, argb, isBold = true, isSerif = true, align = Paint.Align.CENTER, letterSpacingEm = 0.18f)
     drawNativeText("LEDGER", cx, cy + 12f * s, 7.5f * s, argb, isBold = true, isSerif = true, align = Paint.Align.CENTER, letterSpacingEm = 0.18f)
 }
@@ -782,7 +783,7 @@ private fun DrawScope.drawStyle2PerforatedLed(stats: BookCompletionStats, s: Flo
 
     // Footer — MEZURA BRANDING
     drawNativeText(
-        text = "RECORDED ON MEZURA",
+        text = "RECORDED ON ${rocks.ndot.widgets.BuildConfig.READING_APP_NAME.uppercase(java.util.Locale.ROOT)}",
         x = 180f * s,
         y = 472f * s,
         sizePx = 8.5f * s,
@@ -1000,11 +1001,11 @@ private fun DrawScope.drawStyle4CelestialAtlas(stats: BookCompletionStats, s: Fl
     drawNativeText("${stats.longestStreakDays} DAY", 284f * s, 380f * s, 15f * s, 0xFFF5DC96.toInt(), isBold = true, align = Paint.Align.CENTER)
     drawNativeText("STREAK", 284f * s, 393f * s, 9f * s, 0xFFE5C67E.toInt(), align = Paint.Align.CENTER)
 
-    // Bottom Cartouche — MEZURA CELESTIAL ATLAS
+    // Bottom Cartouche — ${rocks.ndot.widgets.BuildConfig.READING_APP_NAME.uppercase(java.util.Locale.ROOT)} CELESTIAL ATLAS
     drawRoundRect(Color(0xFF0B1326), Offset(86f * s, 434f * s), Size(188f * s, 24f * s), CornerRadius(6f * s, 6f * s))
     drawRoundRect(Color(0xFFC9A65C), Offset(86f * s, 434f * s), Size(188f * s, 24f * s), CornerRadius(6f * s, 6f * s), style = Stroke(1.3f * s))
     drawNativeText(
-        text = "MEZURA CELESTIAL ATLAS",
+        text = "${rocks.ndot.widgets.BuildConfig.READING_APP_NAME.uppercase(java.util.Locale.ROOT)} CELESTIAL ATLAS",
         x = 180f * s,
         y = 450f * s,
         sizePx = 10.5f * s,
@@ -1091,7 +1092,7 @@ private fun DrawScope.drawStyle5DraftingBlueprint(stats: BookCompletionStats, s:
     drawNativeText("Streak Award", 301f * s, 426f * s, 9f * s, 0xFF162334.toInt(), align = Paint.Align.CENTER)
 
     // Footer & Embossed Seal — MEZURA BRANDING
-    drawNativeText("Mezura", 180f * s, 463f * s, 13f * s, 0xFF3A434E.toInt(), isBold = true, align = Paint.Align.CENTER)
+    drawNativeText(rocks.ndot.widgets.BuildConfig.READING_APP_NAME, 180f * s, 463f * s, 13f * s, 0xFF3A434E.toInt(), isBold = true, align = Paint.Align.CENTER)
     drawEmbossedMezuraLibrarySeal(242f * s, 438f * s, 34f * s, s, Color(0x779E927E))
 }
 
@@ -1171,7 +1172,7 @@ private fun DrawScope.drawStyle6FrostedGlass(stats: BookCompletionStats, s: Floa
     drawNativeText("Streak Award", 301f * s, 426f * s, 9f * s, 0xFFE6E8EF.toInt(), align = Paint.Align.CENTER)
 
     // Footer — MEZURA BRANDING
-    drawNativeText("Mezura", 180f * s, 464f * s, 13.5f * s, 0xFFC4C7D0.toInt(), isBold = true, align = Paint.Align.CENTER)
+    drawNativeText(rocks.ndot.widgets.BuildConfig.READING_APP_NAME, 180f * s, 464f * s, 13.5f * s, 0xFFC4C7D0.toInt(), isBold = true, align = Paint.Align.CENTER)
 }
 
 private fun DrawScope.drawFrostedCard(x: Float, y: Float, w: Float, h: Float, s: Float) {
@@ -1307,7 +1308,7 @@ private fun DrawScope.drawStyle8ObsidianEditorial(stats: BookCompletionStats, s:
 
     // Top Header Bar — MEZURA BRANDING
     drawNativeText("◆  FINISHED READING", 28f * s, 31f * s, 8f * s, 0xFFDCC0A6.toInt(), letterSpacingEm = 0.24f)
-    drawNativeText("MEZURA", 332f * s, 31f * s, 8f * s, 0xFF9E846C.toInt(), align = Paint.Align.RIGHT, letterSpacingEm = 0.24f)
+    drawNativeText(rocks.ndot.widgets.BuildConfig.READING_APP_NAME.uppercase(java.util.Locale.ROOT), 332f * s, 31f * s, 8f * s, 0xFF9E846C.toInt(), align = Paint.Align.RIGHT, letterSpacingEm = 0.24f)
     drawLine(Color(0xFF6E4E2E), Offset(28f * s, 40f * s), Offset(332f * s, 40f * s), 0.8f * s)
 
     // Hero Split
@@ -1369,7 +1370,7 @@ private fun DrawScope.drawStyle8ObsidianEditorial(stats: BookCompletionStats, s:
     drawLine(Color(0xFF6E4E2E), Offset(80f * s, 454f * s), Offset(118f * s, 454f * s), 0.8f * s)
     drawLine(Color(0xFF6E4E2E), Offset(242f * s, 454f * s), Offset(280f * s, 454f * s), 0.8f * s)
     drawNativeText(
-        text = "RECORDED ON MEZURA",
+        text = "RECORDED ON ${rocks.ndot.widgets.BuildConfig.READING_APP_NAME.uppercase(java.util.Locale.ROOT)}",
         x = 180f * s,
         y = 457f * s,
         sizePx = 7f * s,

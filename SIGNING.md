@@ -121,7 +121,7 @@ Right now `ndot-release` sits in the project folder. Move it outside the repo an
 at it with an absolute path in `keystore.properties`:
 
 ```properties
-storeFile=C:/Users/<username>/keys/ndot-release
+storeFile=path/to/release-keystore
 ```
 
 (Forward slashes work fine on Windows and avoid backslash-escaping trouble.)

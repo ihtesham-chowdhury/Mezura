@@ -39,20 +39,22 @@ object DriveBackupManager {
                 }
 
                 // 2. habit_store.json
-                val habitStore = File(context.filesDir, "habits.json")
+                val habitStore = File(context.filesDir, "habit_master_data.json")
                 if (habitStore.exists()) {
-                    addFileToZip(habitStore, "habits.json", zipOut)
+                    addFileToZip(habitStore, "habit_master_data.json", zipOut)
                 }
 
                 // 3. Cached book covers directory
                 val coversDir = File(context.filesDir, "folio_covers")
                 if (coversDir.exists() && coversDir.isDirectory) {
                     coversDir.listFiles()?.forEach { coverFile ->
-                        if (coverFile.isFile && coverFile.name.endsWith(".webp")) {
+                        if (coverFile.isFile && coverFile.length() > 0) {
                             addFileToZip(coverFile, "folio_covers/" + coverFile.name, zipOut)
                         }
                     }
                 }
+                val customDir = File(context.filesDir, "custom_covers")
+                customDir.listFiles()?.filter { it.isFile }?.forEach { addFileToZip(it, "custom_covers/" + it.name, zipOut) }
             }
             true
         } catch (_: Exception) {
@@ -74,9 +76,11 @@ object DriveBackupManager {
                     if (!entry.isDirectory) {
                         val targetFile = when {
                             name == "folio_store.json" -> File(context.filesDir, "folio_store.json")
-                            name == "habits.json" -> File(context.filesDir, "habits.json")
+                            name == "habit_master_data.json" || name == "habits.json" -> File(context.filesDir, "habit_master_data.json")
+                            name.startsWith("custom_covers/") && name.substringAfter("custom_covers/").let { it.isNotBlank() && !it.contains("/") && !it.contains(92.toChar()) && it != ".." } -> File(File(context.filesDir, "custom_covers").apply { mkdirs() }, name.substringAfter("custom_covers/"))
                             name.startsWith("folio_covers/") -> {
                                 val fileName = name.substringAfter("folio_covers/")
+                                require(fileName.isNotBlank() && !fileName.contains("/") && !fileName.contains(92.toChar()) && fileName != "..") { "Invalid cover path" }
                                 File(coversDir, fileName)
                             }
                             else -> null

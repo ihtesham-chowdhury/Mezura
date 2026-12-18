@@ -343,7 +343,7 @@ object BookMetadataFetcher {
         return emptyList()
     }
 
-    private fun downloadBytesWithRedirects(imageUrl: String): ByteArray? {
+    private fun downloadBytesWithRedirects(imageUrl: String, referer: String? = null): ByteArray? {
         var currentUrl = imageUrl.replace("http://", "https://")
         var redirects = 0
         while (redirects < 6) {
@@ -351,10 +351,16 @@ object BookMetadataFetcher {
             try {
                 val url = URL(currentUrl)
                 connection = (url.openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 8000
-                    readTimeout = 10000
+                    connectTimeout = 12000
+                    readTimeout = 20000
                     instanceFollowRedirects = true
-                    setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14) Mezura/1.0")
+                    setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
+                    setRequestProperty("Accept", "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8")
+                    setRequestProperty("Accept-Language", "en-US,en;q=0.9")
+                    if (!referer.isNullOrBlank()) setRequestProperty("Referer", referer)
+                    android.webkit.CookieManager.getInstance().getCookie(currentUrl)?.let {
+                        setRequestProperty("Cookie", it)
+                    }
                 }
                 connection.connect()
                 val code = connection.responseCode
@@ -382,9 +388,9 @@ object BookMetadataFetcher {
         return null
     }
 
-    suspend fun downloadCoverToCustom(context: Context, bookIdPrefix: String, imageUrl: String): String? = withContext(Dispatchers.IO) {
+    suspend fun downloadCoverToCustom(context: Context, bookIdPrefix: String, imageUrl: String, referer: String? = null): String? = withContext(Dispatchers.IO) {
         try {
-            val bytes = downloadBytesWithRedirects(imageUrl) ?: return@withContext null
+            val bytes = downloadBytesWithRedirects(imageUrl, referer) ?: return@withContext null
             val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@withContext null
             val maxDim = 800
             val scaled = scaleBitmap(bitmap, maxDim)

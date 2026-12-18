@@ -24,6 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -67,8 +68,9 @@ fun TraceScreen(onBack: () -> Unit) {
     val baseMonday = today - (LocalDate.now().dayOfWeek.value - 1) + weekOffset * 7
     val weekDays = remember(baseMonday) { (0 until 7).map { baseMonday + it } }
 
-    val events = remember(selectedDay) { TraceLedger.getDayEvents(context, selectedDay) }
-    val summary = remember(selectedDay) { TraceLedger.getDaySummary(context, selectedDay) }
+    val readingSessions by rocks.ndot.widgets.instruments.folio.BookStore.sessionsFlow.collectAsState(initial = rocks.ndot.widgets.instruments.folio.BookStore.getSessionsImmediate(context))
+    val events = remember(selectedDay, readingSessions) { TraceLedger.getDayEvents(context, selectedDay) }
+    val summary = remember(selectedDay, readingSessions) { TraceLedger.getDaySummary(context, selectedDay) }
 
     val filteredEvents = remember(events, selectedFilter) {
         if (selectedFilter == null) events

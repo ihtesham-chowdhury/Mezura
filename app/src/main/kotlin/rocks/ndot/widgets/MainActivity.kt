@@ -10,6 +10,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.mutableStateOf
 import rocks.ndot.widgets.app.InstrumentsApp
 import rocks.ndot.widgets.common.Foreground
+import rocks.ndot.widgets.instruments.folio.BookStore
 import rocks.ndot.widgets.kit.Feedback
 
 /**
@@ -17,14 +18,15 @@ import rocks.ndot.widgets.kit.Feedback
  * Widgets, notifications and the widget settings screen open a specific instrument through
  * [openIntent].
  */
-class MainActivity : ComponentActivity() {
+open class MainActivity : ComponentActivity() {
 
     companion object {
         const val EXTRA_OPEN = "rocks.ndot.widgets.extra.OPEN"
 
         /** An intent that brings the app forward on [tool] (a Tool id, e.g. "pomodoro"). */
         fun openIntent(context: Context, tool: String): Intent =
-            Intent(context, MainActivity::class.java)
+            (if (BuildConfig.IS_PAGE_TRACE) context.packageManager.getLaunchIntentForPackage(context.packageName)
+                else null).let { it ?: Intent(context, MainActivity::class.java) }
                 .putExtra(EXTRA_OPEN, tool)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
     }
@@ -39,7 +41,13 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) requested.value = intent?.getStringExtra(EXTRA_OPEN)
         Feedback.prewarm(this)
-        setContent { InstrumentsApp(requested) }
+        BookStore.warmUpCache(this)
+        setContent { AppContent(requested) }
+    }
+
+    @androidx.compose.runtime.Composable
+    protected open fun AppContent(request: androidx.compose.runtime.MutableState<String?>) {
+        InstrumentsApp(request)
     }
 
     override fun onNewIntent(intent: Intent) {

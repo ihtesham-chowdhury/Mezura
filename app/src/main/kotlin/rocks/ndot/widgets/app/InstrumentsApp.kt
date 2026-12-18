@@ -1,6 +1,8 @@
 package rocks.ndot.widgets.app
 
 import android.Manifest
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.unit.dp
 import android.app.Activity
 import android.content.pm.PackageManager
 import android.os.Build
@@ -27,6 +29,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -79,12 +82,12 @@ val LocalAskNotifications = compositionLocalOf<() -> Unit> { {} }
 /** Keeps the screen on while [active] - a running timer shouldn't let the phone doze off. */
 @Composable
 fun KeepAwake(active: Boolean) {
-    val view = LocalView.current
-    val context = LocalContext.current
-    DisposableEffect(active) {
-        view.keepScreenOn = active && AppPrefs.keepAwake(context)
-        onDispose { view.keepScreenOn = false }
-    }
+    val enabled = active && AppPrefs.keepAwake(LocalContext.current)
+    androidx.compose.ui.viewinterop.AndroidView(
+        factory = { android.view.View(it) },
+        modifier = androidx.compose.ui.Modifier.size(0.dp),
+        update = { it.keepScreenOn = enabled }
+    )
 }
 
 private const val HOME = "home"
@@ -94,6 +97,7 @@ private const val SETTINGS = "settings"
 fun InstrumentsApp(requested: MutableState<String?>) {
     val context = LocalContext.current
     val initialRoute = remember {
+        if (rocks.ndot.widgets.instruments.folio.BookStore.getActiveReadingBook(context) != null) return@remember Tool.POMODORO.id
         val defaultRoute = AppPrefs.getDefault(context, AppPrefs.KEY_DEFAULT_STARTUP_ROUTE, HOME)
         if (defaultRoute == "time") {
             AppPrefs.getDefault(context, AppPrefs.KEY_DEFAULT_TIME_INSTRUMENT, Tool.HOURGLASS.id)
@@ -108,6 +112,10 @@ fun InstrumentsApp(requested: MutableState<String?>) {
     var screen by rememberSaveable { mutableStateOf(initialRoute) }
     var openFamily by remember { mutableStateOf<Family?>(null) }
     val lightChrome = remember { mutableStateOf(false) }
+
+    var folioTab by remember { mutableIntStateOf(0) }
+    var folioBookId by remember { mutableStateOf<String?>(null) }
+    var folioPrefilledMinutes by remember { mutableStateOf<Int?>(null) }
 
     // A notification, widget or shortcut asked for a particular instrument.
     LaunchedEffect(requested.value) {
@@ -171,20 +179,39 @@ fun InstrumentsApp(requested: MutableState<String?>) {
                         onSettings = { screen = SETTINGS },
                         onViewTrace = { screen = "trace" },
                     )
-                    SETTINGS -> SettingsScreen(onBack = { screen = HOME })
+                    SETTINGS -> SettingsScreen(
+                        onBack = { screen = HOME },
+                        onOpenShelfPlayground = if (rocks.ndot.widgets.BuildConfig.DEBUG) { { screen = "shelf_playground" } } else null
+                    )
+                    "shelf_playground" -> {
+                        rocks.ndot.widgets.instruments.folio.ShelfPlaygroundScreen(
+                            onBack = { screen = SETTINGS }
+                        )
+                    }
                     "trace" -> TraceScreen(onBack = { screen = HOME })
                     else -> when (Tool.byId(key)) {
                         Tool.STOPWATCH -> StopwatchScreen()
-                        Tool.POMODORO -> PomodoroScreen()
+                        Tool.POMODORO -> PomodoroScreen(
+                            onFinishBookFocusSession = { bookId, capturedMinutes, _, _ ->
+                                folioTab = 1 // The Counter
+                                folioBookId = bookId
+                                folioPrefilledMinutes = capturedMinutes
+                                screen = Tool.FOLIO.id
+                                AppPrefs.setLastTool(context, Tool.FOLIO.id)
+                            }
+                        )
                         Tool.HOURGLASS -> HourglassScreen()
                         Tool.METRONOME -> MetronomeScreen()
                         Tool.CALENDAR -> CalendarScreen()
                         Tool.HABITS -> HabitsScreen()
                         Tool.FOLIO -> FolioScreen(
+                            initialTab = folioTab,
+                            initialBookId = folioBookId,
+                            prefilledMinutes = folioPrefilledMinutes,
                             onNavigateToPomodoro = { book ->
+                                askNotifications()
                                 rocks.ndot.widgets.instruments.folio.BookStore.setActiveReadingBook(context, book)
                                 AppPrefs.setDesign(context, "pomodoro", rocks.ndot.widgets.instruments.pomodoro.Device.POCKET.id)
-                                rocks.ndot.widgets.widgets.TimerEngine.start(context)
                                 screen = Tool.POMODORO.id
                                 AppPrefs.setLastTool(context, Tool.POMODORO.id)
                             }

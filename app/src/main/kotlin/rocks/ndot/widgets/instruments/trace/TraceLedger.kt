@@ -137,6 +137,11 @@ object TraceLedger {
         tmp.renameTo(file)
     }
 
+    fun getAllEvents(context: Context): List<TraceEvent> {
+        ensureLoaded(context)
+        return cachedEvents?.toList() ?: emptyList()
+    }
+
     fun recordEvent(context: Context, event: TraceEvent) {
         ensureLoaded(context)
         // Idempotent: avoid duplicates by eventId
@@ -153,21 +158,29 @@ object TraceLedger {
      */
     fun getDayEvents(context: Context, epochDay: Long): List<TraceEvent> {
         ensureLoaded(context)
-        val dayStart = epochDay * 86400000L
-        val dayEnd = dayStart + 86400000L
+        val dayStart = java.time.LocalDate.ofEpochDay(epochDay).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val dayEnd = java.time.LocalDate.ofEpochDay(epochDay).plusDays(1).atStartOfDay(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
 
         val combined = mutableListOf<TraceEvent>()
 
         // 1. Explicit Trace events
-        cachedEvents?.filter { it.epochDay == epochDay }?.let { combined.addAll(it) }
+        val readingSessions = BookStore.loadSessions(context)
+        val booksById = BookStore.loadAll(context).associateBy { it.id }
+        cachedEvents?.filter { event ->
+            val isLegacyFolio = event.activityType == ActivityType.READING && event.sourceInstrument.equals("FOLIO", ignoreCase = true)
+            val linked = isLegacyFolio && readingSessions.count { session ->
+                val title = booksById[session.bookId]?.title
+                title != null && event.title == "Read $title" &&
+                    event.endedAtMillis == session.timestampMillis && event.durationSeconds == session.durationSeconds
+            } == 1
+            event.epochDay == epochDay && !linked
+        }?.let { combined.addAll(it) }
 
         // 2. Add canonical Folio ReadingSessions if not already logged in Trace
-        val readingSessions = BookStore.loadSessions(context)
-        readingSessions.filter { it.timestampMillis in dayStart until dayEnd }.forEach { rs ->
+        readingSessions.filter { it.bookId in booksById && it.timestampMillis in dayStart until dayEnd }.forEach { rs ->
             val id = "folio_${rs.id}"
             if (combined.none { it.eventId == id || (it.activityType == ActivityType.READING && it.startedAtMillis == rs.timestampMillis) }) {
-                val books = BookStore.loadAll(context)
-                val bookTitle = books.firstOrNull { it.id == rs.bookId }?.title ?: "Book Reading"
+                val bookTitle = booksById[rs.bookId]?.title ?: "Book Reading"
                 combined.add(
                     TraceEvent(
                         eventId = id,

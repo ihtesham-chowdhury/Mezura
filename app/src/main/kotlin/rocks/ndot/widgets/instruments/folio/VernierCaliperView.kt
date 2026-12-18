@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
@@ -67,6 +68,15 @@ import rocks.ndot.widgets.kit.Feedback
 import rocks.ndot.widgets.kit.Fonts
 import rocks.ndot.widgets.kit.Ink
 import rocks.ndot.widgets.kit.NdotSheet
+import java.text.SimpleDateFormat
+import java.time.Instant
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -100,6 +110,62 @@ private const val HAPTIC_CY = 198f
 private const val SOUND_CX = 333f
 private const val SOUND_CY = 166f
 
+private fun fractionToMinutes(f: Float): Int {
+    val clamped = f.coerceIn(0f, 1f)
+    return when {
+        clamped <= 0.50f -> {
+            ((clamped / 0.50f) * 30f).roundToInt().coerceIn(0, 30)
+        }
+        clamped <= 0.85f -> {
+            val sub = (clamped - 0.50f) / 0.35f
+            val raw = 30f + sub * 60f
+            (Math.round(raw / 5.0) * 5).toInt().coerceIn(30, 90)
+        }
+        else -> {
+            val sub = (clamped - 0.85f) / 0.15f
+            val raw = 90f + sub * 90f
+            (Math.round(raw / 15.0) * 15).toInt().coerceIn(90, 180)
+        }
+    }
+}
+
+private fun minutesToFraction(min: Int): Float {
+    val m = min.coerceAtLeast(0)
+    return when {
+        m <= 30 -> (m / 30f) * 0.50f
+        m <= 90 -> 0.50f + ((m - 30) / 60f) * 0.35f
+        m <= 180 -> 0.85f + ((m - 90) / 90f) * 0.15f
+        else -> 1.0f
+    }
+}
+
+private fun isEpochToday(epochMillis: Long): Boolean {
+    val cal1 = Calendar.getInstance()
+    val cal2 = Calendar.getInstance().apply { timeInMillis = epochMillis }
+    return cal1.get(Calendar.ERA) == cal2.get(Calendar.ERA) &&
+            cal1.get(Calendar.YEAR) == cal2.get(Calendar.YEAR) &&
+            cal1.get(Calendar.DAY_OF_YEAR) == cal2.get(Calendar.DAY_OF_YEAR)
+}
+
+fun formatDateChip(epochMillis: Long): String {
+    val date = Instant.ofEpochMilli(epochMillis).atZone(ZoneId.systemDefault()).toLocalDate()
+    val today = LocalDate.now()
+    val yesterday = today.minusDays(1)
+    return when {
+        date == today -> "TODAY ▾"
+        date == yesterday -> "YESTERDAY ▾"
+        date.year == today.year -> {
+            val formatter = DateTimeFormatter.ofPattern("dd MMM", Locale.ENGLISH)
+            date.format(formatter).uppercase() + " ▾"
+        }
+        else -> {
+            val formatter = DateTimeFormatter.ofPattern("dd MMM ''yy", Locale.ENGLISH)
+            date.format(formatter).uppercase() + " ▾"
+        }
+    }
+}
+
+
 /**
  * The Counter — Precision Mechanical Reading Instrument for Mezura (V3 Architecture).
  *
@@ -128,19 +194,28 @@ private const val SOUND_CY = 166f
 @Composable
 fun CounterView(
     book: BookItem,
-    onSaveProgress: (Int) -> Unit,
-    onLogSession: (ReadingSessionLog) -> Unit,
+    onSaveProgress: (Int) -> Unit = {},
+    onLogSession: (ReadingSessionLog) -> Unit = {},
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
     onStartFocusReading: (() -> Unit)? = null,
     onEditBook: (() -> Unit)? = null,
-    onLogPastSession: (() -> Unit)? = null
+    onLogPastSession: (() -> Unit)? = null,
+    prefilledMinutes: Int? = null,
+    onCommitSession: ((newPage: Int, durationMinutes: Int, sessionEpochMillis: Long) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
 
-    var draftPage by remember(book.id) { mutableIntStateOf(book.currentPage) }
-    var lastCommitPage by remember(book.id) { mutableIntStateOf(book.currentPage) }
+    var counterInputMode by remember(book.id) { mutableStateOf(book.trackMode) }
+    var draftPage by remember(book.id, book.currentPage) { mutableIntStateOf(book.currentPage) }
+    var draftPercent by remember(book.id, book.currentPage) {
+        mutableIntStateOf(
+            if (book.totalPages > 0) ((book.currentPage.toFloat() / book.totalPages) * 100f).roundToInt().coerceIn(0, 100) else 0
+        )
+    }
+    var draftMinutes by remember(book.id, prefilledMinutes) { mutableIntStateOf(prefilledMinutes ?: 0) }
+    var selectedDateEpochMillis by remember(book.id) { mutableLongStateOf(System.currentTimeMillis()) }
 
     // Toggle states for HAPTIC and SOUND with status LEDs
     var hapticEnabled by remember { mutableStateOf(true) }
@@ -149,32 +224,19 @@ fun CounterView(
     // Physical animation for the +1 lever
     val leverAnim = remember { Animatable(0f) }
 
-    // Direct page jump sheet
+    // Direct page / percent jump sheet
     var showJumpSheet by remember { mutableStateOf(false) }
-    var jumpInput by remember(draftPage, book.trackMode) {
-        mutableStateOf(
-            if (book.trackMode == BookTrackMode.PERCENTAGE && book.totalPages > 0) {
-                "${((draftPage.toFloat() / book.totalPages) * 100f).roundToInt().coerceIn(0, 100)}"
-            } else {
-                "$draftPage"
-            }
-        )
-    }
+    var jumpInput by remember { mutableStateOf("") }
+
+    // Custom time input sheet
+    var showCustomMinutesSheet by remember { mutableStateOf(false) }
+    var customMinutesInput by remember { mutableStateOf("") }
+
+    // Date picker sheet
+    var showDatePickerSheet by remember { mutableStateOf(false) }
 
     // Precompute the 120 outer gear teeth path once
     val gearTeethPath = remember { buildGearTeethPath(WHEEL_CX, WHEEL_CY) }
-
-    // Commit to BookStore (debounced for scrolling, immediate upon completion)
-    LaunchedEffect(draftPage) {
-        val isComplete = book.totalPages > 0 && draftPage >= book.totalPages
-        if (!isComplete) {
-            delay(350L)
-        }
-        if (draftPage != lastCommitPage) {
-            lastCommitPage = draftPage
-            onSaveProgress(draftPage)
-        }
-    }
 
     // Feedback engine matching hardware spec
     var lastSoundTime by remember { mutableLongStateOf(0L) }
@@ -236,6 +298,25 @@ fun CounterView(
             )
         }
 
+        // Optional Focus Capture Banner
+        if (prefilledMinutes != null && prefilledMinutes > 0) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Ink.BRASS.copy(alpha = 0.15f))
+                    .border(1.dp, Ink.BRASS.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                BasicText(
+                    text = "FOCUS COMPLETED · ${draftMinutes} MIN CAPTURED — DIAL PROGRESS REACHED",
+                    style = TextStyle(color = Ink.BRASS, fontSize = 10.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold)
+                )
+            }
+            Spacer(Modifier.height(2.dp))
+        }
+
         // 2. Mechanical Chassis Card (viewBox 380 x 430, aspect-fitted & centered)
         Box(
             modifier = Modifier
@@ -249,241 +330,351 @@ fun CounterView(
                     .aspectRatio(VB_W / VB_H, matchHeightConstraintsFirst = true)
                     .clip(RoundedCornerShape(26.dp))
             ) {
-            val plateW = constraints.maxWidth.toFloat()
-            val plateH = constraints.maxHeight.toFloat()
-            val scale = minOf(plateW / 406f, plateH / 475f)
-            val offsetX = (plateW - 380f * scale) / 2f
-            val offsetY = (plateH - 430f * scale) / 2f
+                val plateW = constraints.maxWidth.toFloat()
+                val plateH = constraints.maxHeight.toFloat()
+                val scale = minOf(plateW / 392f, plateH / 448f)
+                val offsetX = (plateW - 380f * scale) / 2f
+                val offsetY = (plateH - 430f * scale) / 2f
 
-            // Wheel rotation physics (Single-Source-of-Truth Wheel Angle)
-            var isDraggingWheelDirectly by remember { mutableStateOf(false) }
-            var unwrappedWheelAngleDeg by remember { mutableFloatStateOf(0f) }
-            var lastSyncedPage by remember { mutableIntStateOf(draftPage) }
+                // Wheel rotation physics (Single-Source-of-Truth Wheel Angle)
+                var isDraggingWheelDirectly by remember { mutableStateOf(false) }
+                var unwrappedWheelAngleDeg by remember { mutableFloatStateOf(0f) }
+                var lastSyncedVal by remember { mutableIntStateOf(if (counterInputMode == BookTrackMode.PERCENTAGE) draftPercent else draftPage) }
 
-            // ONLY drive the wheel via draftPage when user is NOT touching the rotary wheel
-            LaunchedEffect(draftPage) {
-                if (!isDraggingWheelDirectly) {
-                    val pageDelta = draftPage - lastSyncedPage
-                    if (pageDelta != 0) {
-                        val dir = if (pageDelta > 0) 1f else -1f
-                        val stepDeg = (abs(pageDelta) * 14f).coerceIn(14f, 42f)
-                        unwrappedWheelAngleDeg += dir * stepDeg
-                    }
-                }
-                lastSyncedPage = draftPage
-            }
-
-            // 0ms immediate tracking while finger is rotating; smooth spring only for fader/+1!
-            val renderedWheelAngleDeg by animateFloatAsState(
-                targetValue = unwrappedWheelAngleDeg,
-                animationSpec = if (isDraggingWheelDirectly) {
-                    snap()
-                } else {
-                    spring(dampingRatio = 0.82f, stiffness = 680f)
-                },
-                label = "wheelRotation"
-            )
-
-            var prevRawFingerDeg by remember { mutableFloatStateOf(0f) }
-            var wheelAngleAccum by remember { mutableFloatStateOf(0f) }
-            var lastMoveTime by remember { mutableLongStateOf(0L) }
-
-            // Active drag mode: 0=none, 1=fader, 2=wheel
-            var activeDragMode by remember { mutableIntStateOf(0) }
-
-            val totalP = max(1, book.totalPages)
-            val progressRatio = (draftPage.toFloat() / totalP).coerceIn(0f, 1f)
-            val faderKnobY = FADER_BOT_Y - progressRatio * FADER_SPAN
-
-            // Use updated state getters so the gesture coroutines NEVER cancel on state changes
-            val currentTotalP by rememberUpdatedState(totalP)
-            val currentFaderKnobY by rememberUpdatedState(faderKnobY)
-
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    // Tap gestures: Split-Flap well, Haptic/Sound toggles, Spring Lever (+1)
-                    // Note: Keyed on Unit so tap detection is never recreated mid-use
-                    .pointerInput(Unit) {
-                        detectTapGestures { tapOffset ->
-                            val vx = (tapOffset.x - offsetX) / scale
-                            val vy = (tapOffset.y - offsetY) / scale
-
-                            // 1. Split flap bay tap (x: 34..240, y: 28..144) -> open jump sheet
-                            if (vx in 34f..240f && vy in 28f..144f) {
-                                val isPct = book.trackMode == BookTrackMode.PERCENTAGE
-                                jumpInput = if (isPct) {
-                                    val pct = if (book.totalPages > 0) ((draftPage.toFloat() / book.totalPages) * 100f).roundToInt().coerceIn(0, 100) else 0
-                                    "$pct"
-                                } else {
-                                    "$draftPage"
-                                }
-                                showJumpSheet = true
-                                triggerFeedback("tick")
-                                return@detectTapGestures
-                            }
-
-                            // 2. Haptic toggle switch tap (55, 198)
-                            if (hypot(vx - HAPTIC_CX, vy - HAPTIC_CY) <= 24f || (vx in 36f..90f && vy in 180f..245f)) {
-                                hapticEnabled = !hapticEnabled
-                                triggerFeedback("toggle")
-                                return@detectTapGestures
-                            }
-
-                            // 3. Sound toggle switch tap (333, 166)
-                            if (hypot(vx - SOUND_CX, vy - SOUND_CY) <= 24f || (vx in 295f..355f && vy in 150f..205f)) {
-                                soundEnabled = !soundEnabled
-                                triggerFeedback("toggle")
-                                return@detectTapGestures
-                            }
-
-                            // 4. Spring lever tap (+1 page at +45 deg)
-                            val leverTipX = WHEEL_CX + 110f * cos(45f * PI / 180f).toFloat()
-                            val leverTipY = WHEEL_CY + 110f * sin(45f * PI / 180f).toFloat()
-                            if (hypot(vx - leverTipX, vy - leverTipY) <= 28f || (vx in 230f..300f && vy in 320f..380f)) {
-                                if (draftPage < currentTotalP) {
-                                    draftPage++
-                                    unwrappedWheelAngleDeg += 18f
-                                    triggerFeedback("flap")
-                                }
-                                coroutineScope.launch {
-                                    leverAnim.snapTo(1f)
-                                    leverAnim.animateTo(0f, spring(dampingRatio = 0.45f, stiffness = 850f))
-                                }
-                                return@detectTapGestures
-                            }
+                val currentVal = if (counterInputMode == BookTrackMode.PERCENTAGE) draftPercent else draftPage
+                LaunchedEffect(currentVal) {
+                    if (!isDraggingWheelDirectly) {
+                        val valDelta = currentVal - lastSyncedVal
+                        if (valDelta != 0) {
+                            val dir = if (valDelta > 0) 1f else -1f
+                            val stepDeg = (abs(valDelta) * 14f).coerceIn(14f, 42f)
+                            unwrappedWheelAngleDeg += dir * stepDeg
                         }
                     }
-                    // Unified drag gesture with STRICT drag-only routing
-                    // CRITICAL FIX: Keyed on Unit! Does NOT cancel when faderKnobY or draftPage changes!
-                    .pointerInput(Unit) {
-                        detectDragGestures(
-                            onDragStart = { startOffset ->
-                                val vx = (startOffset.x - offsetX) / scale
-                                val vy = (startOffset.y - offsetY) / scale
+                    lastSyncedVal = currentVal
+                }
 
-                                // FADER: Generous touch target centered on the fader knob handle
-                                val inFaderKnob = vx in 280f..360f && abs(vy - currentFaderKnobY) <= 32f
-                                if (inFaderKnob) {
-                                    activeDragMode = 1
-                                    return@detectDragGestures
+                val renderedWheelAngleDeg by animateFloatAsState(
+                    targetValue = unwrappedWheelAngleDeg,
+                    animationSpec = if (isDraggingWheelDirectly) {
+                        snap()
+                    } else {
+                        spring(dampingRatio = 0.82f, stiffness = 680f)
+                    },
+                    label = "wheelRotation"
+                )
+
+                var prevRawFingerDeg by remember { mutableFloatStateOf(0f) }
+                var wheelAngleAccum by remember { mutableFloatStateOf(0f) }
+
+                // Active drag mode: 0=none, 1=fader, 2=wheel
+                var activeDragMode by remember { mutableIntStateOf(0) }
+
+                val faderFraction = minutesToFraction(draftMinutes)
+                val faderKnobY = FADER_BOT_Y - faderFraction * FADER_SPAN
+
+                val currentFaderKnobY by rememberUpdatedState(faderKnobY)
+                val currentDraftMinutes by rememberUpdatedState(draftMinutes)
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(Unit) {
+                            detectTapGestures { tapOffset ->
+                                val vx = (tapOffset.x - offsetX) / scale
+                                val vy = (tapOffset.y - offsetY) / scale
+
+                                // 1. Split flap bay tap (x: 34..240, y: 28..144) -> open jump sheet
+                                if (vx in 34f..240f && vy in 28f..144f) {
+                                    jumpInput = if (counterInputMode == BookTrackMode.PERCENTAGE) "$draftPercent" else "$draftPage"
+                                    showJumpSheet = true
+                                    triggerFeedback("tick")
+                                    return@detectTapGestures
                                 }
 
-                                // WHEEL: rotary gesture on the center wheel assembly
-                                if (hypot(vx - WHEEL_CX, vy - WHEEL_CY) <= WHEEL_R) {
-                                    activeDragMode = 2
-                                    isDraggingWheelDirectly = true
-                                    val dx = vx - WHEEL_CX
-                                    val dy = vy - WHEEL_CY
-                                    prevRawFingerDeg = (atan2(dy.toDouble(), dx.toDouble()) * 180.0 / Math.PI).toFloat()
-                                    lastMoveTime = System.currentTimeMillis()
-                                    return@detectDragGestures
+                                // 2. Haptic toggle switch tap (55, 198)
+                                if (hypot(vx - HAPTIC_CX, vy - HAPTIC_CY) <= 24f || (vx in 36f..90f && vy in 180f..245f)) {
+                                    hapticEnabled = !hapticEnabled
+                                    triggerFeedback("toggle")
+                                    return@detectTapGestures
                                 }
 
-                                activeDragMode = 0
-                            },
-                            onDrag = { change, _ ->
-                                val vx = (change.position.x - offsetX) / scale
-                                val vy = (change.position.y - offsetY) / scale
+                                // 3. Sound toggle switch tap (333, 166)
+                                if (hypot(vx - SOUND_CX, vy - SOUND_CY) <= 24f || (vx in 295f..355f && vy in 150f..205f)) {
+                                    soundEnabled = !soundEnabled
+                                    triggerFeedback("toggle")
+                                    return@detectTapGestures
+                                }
 
-                                when (activeDragMode) {
-                                    1 -> {
-                                        // STRICT Fader drag
-                                        change.consume()
-                                        val clampedY = vy.coerceIn(FADER_TOP_Y, FADER_BOT_Y)
-                                        val ratio = (FADER_BOT_Y - clampedY) / FADER_SPAN
-                                        val targetP = (ratio * currentTotalP).roundToInt().coerceIn(0, currentTotalP)
-                                        if (targetP != draftPage) {
-                                            draftPage = targetP
+                                // 4. Spring lever tap (+1 page or +1% at +45 deg)
+                                val leverTipX = WHEEL_CX + 110f * cos(45f * PI / 180f).toFloat()
+                                val leverTipY = WHEEL_CY + 110f * sin(45f * PI / 180f).toFloat()
+                                if (hypot(vx - leverTipX, vy - leverTipY) <= 28f || (vx in 230f..300f && vy in 320f..380f)) {
+                                    if (counterInputMode == BookTrackMode.PERCENTAGE) {
+                                        if (draftPercent < 100) {
+                                            draftPercent++
+                                            draftPage = if (book.totalPages > 0) ((draftPercent / 100.0) * book.totalPages).roundToInt().coerceIn(0, book.totalPages) else draftPercent
+                                            unwrappedWheelAngleDeg += 18f
+                                            triggerFeedback("flap")
+                                        }
+                                    } else {
+                                        if (draftPage < maxOf(1, book.totalPages)) {
+                                            draftPage++
+                                            draftPercent = if (book.totalPages > 0) ((draftPage.toFloat() / book.totalPages) * 100f).roundToInt().coerceIn(0, 100) else 0
+                                            unwrappedWheelAngleDeg += 18f
                                             triggerFeedback("flap")
                                         }
                                     }
-                                    2 -> {
-                                        // Single-Source-of-Truth Wheel Drag with wrap and clamp
-                                        change.consume()
+                                    coroutineScope.launch {
+                                        leverAnim.snapTo(1f)
+                                        leverAnim.animateTo(0f, spring(dampingRatio = 0.45f, stiffness = 850f))
+                                    }
+                                    return@detectTapGestures
+                                }
+                            }
+                        }
+                        .pointerInput(Unit) {
+                            detectDragGestures(
+                                onDragStart = { startOffset ->
+                                    val vx = (startOffset.x - offsetX) / scale
+                                    val vy = (startOffset.y - offsetY) / scale
+
+                                    // FADER (Session Minutes): Touch target on the fader knob handle
+                                    val inFaderKnob = vx in 280f..360f && abs(vy - currentFaderKnobY) <= 32f
+                                    if (inFaderKnob) {
+                                        activeDragMode = 1
+                                        return@detectDragGestures
+                                    }
+
+                                    // WHEEL: rotary gesture on the center wheel assembly
+                                    if (hypot(vx - WHEEL_CX, vy - WHEEL_CY) <= WHEEL_R) {
+                                        activeDragMode = 2
+                                        isDraggingWheelDirectly = true
                                         val dx = vx - WHEEL_CX
                                         val dy = vy - WHEEL_CY
-                                        if (hypot(dx, dy) >= 18f) {
-                                            val rawDeg = (atan2(dy.toDouble(), dx.toDouble()) * 180.0 / Math.PI).toFloat()
-                                            var deltaDeg = rawDeg - prevRawFingerDeg
-                                            while (deltaDeg > 180f) deltaDeg -= 360f
-                                            while (deltaDeg < -180f) deltaDeg += 360f
-                                            val safeDelta = deltaDeg.coerceIn(-60f, 60f)
-                                            unwrappedWheelAngleDeg += safeDelta
-                                            prevRawFingerDeg = rawDeg
+                                        prevRawFingerDeg = (atan2(dy.toDouble(), dx.toDouble()) * 180.0 / Math.PI).toFloat()
+                                        return@detectDragGestures
+                                    }
 
-                                            // Accumulate page steps smoothly (18 degrees per page detent)
-                                            wheelAngleAccum += safeDelta
-                                            val pageSteps = (wheelAngleAccum / 18f).toInt()
-                                            if (pageSteps != 0) {
-                                                wheelAngleAccum -= pageSteps * 18f
-                                                val newP = (draftPage + pageSteps).coerceIn(0, currentTotalP)
-                                                if (newP != draftPage) {
-                                                    draftPage = newP
-                                                    lastSyncedPage = newP
-                                                    triggerFeedback("tick")
+                                    activeDragMode = 0
+                                },
+                                onDrag = { change, _ ->
+                                    val vx = (change.position.x - offsetX) / scale
+                                    val vy = (change.position.y - offsetY) / scale
+
+                                    when (activeDragMode) {
+                                        1 -> {
+                                            // STRICT Time Fader drag
+                                            change.consume()
+                                            val clampedY = vy.coerceIn(FADER_TOP_Y, FADER_BOT_Y)
+                                            val frac = (FADER_BOT_Y - clampedY) / FADER_SPAN
+                                            val targetM = fractionToMinutes(frac)
+                                            if (targetM != draftMinutes) {
+                                                draftMinutes = targetM
+                                                triggerFeedback("tick")
+                                            }
+                                        }
+                                        2 -> {
+                                            // Rotary wheel progress drag
+                                            change.consume()
+                                            val dx = vx - WHEEL_CX
+                                            val dy = vy - WHEEL_CY
+                                            if (hypot(dx, dy) >= 18f) {
+                                                val rawDeg = (atan2(dy.toDouble(), dx.toDouble()) * 180.0 / Math.PI).toFloat()
+                                                var deltaDeg = rawDeg - prevRawFingerDeg
+                                                while (deltaDeg > 180f) deltaDeg -= 360f
+                                                while (deltaDeg < -180f) deltaDeg += 360f
+                                                val safeDelta = deltaDeg.coerceIn(-60f, 60f)
+                                                unwrappedWheelAngleDeg += safeDelta
+                                                prevRawFingerDeg = rawDeg
+
+                                                wheelAngleAccum += safeDelta
+                                                val steps = (wheelAngleAccum / 18f).toInt()
+                                                if (steps != 0) {
+                                                    wheelAngleAccum -= steps * 18f
+                                                    if (counterInputMode == BookTrackMode.PERCENTAGE) {
+                                                        val newPct = (draftPercent + steps).coerceIn(0, 100)
+                                                        if (newPct != draftPercent) {
+                                                            draftPercent = newPct
+                                                            draftPage = if (book.totalPages > 0) ((newPct / 100.0) * book.totalPages).roundToInt().coerceIn(0, book.totalPages) else newPct
+                                                            triggerFeedback("tick")
+                                                        }
+                                                    } else {
+                                                        val newP = (draftPage + steps).coerceIn(0, maxOf(1, book.totalPages))
+                                                        if (newP != draftPage) {
+                                                            draftPage = newP
+                                                            draftPercent = if (book.totalPages > 0) ((newP.toFloat() / book.totalPages) * 100f).roundToInt().coerceIn(0, 100) else 0
+                                                            triggerFeedback("tick")
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
                                     }
+                                },
+                                onDragEnd = {
+                                    activeDragMode = 0
+                                    isDraggingWheelDirectly = false
+                                },
+                                onDragCancel = {
+                                    activeDragMode = 0
+                                    isDraggingWheelDirectly = false
                                 }
-                            },
-                            onDragEnd = {
-                                activeDragMode = 0
-                                isDraggingWheelDirectly = false
-                            },
-                            onDragCancel = {
-                                activeDragMode = 0
-                                isDraggingWheelDirectly = false
-                            }
-                        )
-                    }
-            ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    withTransform({
-                        translate(offsetX, offsetY)
-                        scale(scale, scale, Offset.Zero)
-                    }) {
-                        // 1. Chassis Plate & Corner Fasteners
-                        drawChassisExact()
-                        drawFastenersExact()
+                            )
+                        }
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        withTransform({
+                            translate(offsetX, offsetY)
+                            scale(scale, scale, Offset.Zero)
+                        }) {
+                            // 1. Chassis Plate & Corner Fasteners
+                            drawChassisExact()
+                            drawFastenersExact()
 
-                        // 2. Recessed 3-Digit Split-Flap Display ("0 0 3" + outside "/ 300 PAGES")
-                        drawSplitFlapCounterExact(
-                            currentPage = draftPage,
-                            totalPages = book.totalPages,
-                            isPercentage = (book.trackMode == BookTrackMode.PERCENTAGE)
-                        )
+                            // 2. Recessed 3-Digit Split-Flap Display
+                            drawSplitFlapCounterExact(
+                                currentVal = if (counterInputMode == BookTrackMode.PERCENTAGE) draftPercent else draftPage,
+                                totalPages = book.totalPages,
+                                isPercentage = (counterInputMode == BookTrackMode.PERCENTAGE)
+                            )
 
-                        // 3. Top-Right Sunray Antique Brass Progress Gauge
-                        drawBrassGaugeExact(progress = progressRatio)
+                            // 3. Top-Right Sunray Antique Brass Progress Gauge
+                            val gaugeProgress = if (counterInputMode == BookTrackMode.PERCENTAGE) (draftPercent / 100f) else (draftPage.toFloat() / maxOf(1, book.totalPages)).coerceIn(0f, 1f)
+                            drawBrassGaugeExact(progress = gaugeProgress)
 
-                        // 4. Center Rotary Jog Wheel & +1 Spring Lever
-                        drawJogWheelExact(
-                            wheelAngle = renderedWheelAngleDeg,
-                            leverDeflection = leverAnim.value,
-                            gearPath = gearTeethPath
-                        )
+                            // 4. Center Rotary Jog Wheel & +1 Spring Lever
+                            drawJogWheelExact(
+                                wheelAngle = renderedWheelAngleDeg,
+                                leverDeflection = leverAnim.value,
+                                gearPath = gearTeethPath
+                            )
 
-                        // 5. Left (HAPTIC) and Right (SOUND) Micro Toggles
-                        drawTogglesExact(
-                            hapticEnabled = hapticEnabled,
-                            soundEnabled = soundEnabled
-                        )
+                            // 5. Left (HAPTIC) and Right (SOUND) Micro Toggles
+                            drawTogglesExact(
+                                hapticEnabled = hapticEnabled,
+                                soundEnabled = soundEnabled
+                            )
 
-                        // 6. Fast-Scrub Glowing Fader (Strict Drag-Only)
-                        drawFaderExact(
-                            knobY = faderKnobY
-                        )
+                            // 6. Fast-Scrub Glowing Time Fader
+                            drawFaderExact(
+                                knobY = faderKnobY
+                            )
+                        }
                     }
                 }
             }
         }
+
+        Spacer(Modifier.height(8.dp))
+
+        // 3. Machined Session Status Strip
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(Ink.SURFACE_2)
+                .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(12.dp))
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // Mode Toggle: [ PGS | % ]
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Ink.SURFACE_3)
+                    .padding(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                listOf(BookTrackMode.PAGES to "Pages", BookTrackMode.PERCENTAGE to "%").forEach { (mode, title) ->
+                    val isSel = counterInputMode == mode
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (isSel) Ink.BRASS else Color.Transparent)
+                            .clickable {
+                                if (counterInputMode != mode) {
+                                    counterInputMode = mode
+                                    if (mode == BookTrackMode.PERCENTAGE) {
+                                        draftPercent = if (book.totalPages > 0) ((draftPage.toFloat() / book.totalPages) * 100f).roundToInt().coerceIn(0, 100) else 0
+                                    } else {
+                                        draftPage = if (book.totalPages > 0) ((draftPercent / 100.0) * book.totalPages).roundToInt().coerceIn(0, book.totalPages) else draftPercent
+                                    }
+                                    Feedback.tick(context)
+                                }
+                            }
+                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                    ) {
+                        BasicText(
+                            text = title,
+                            style = TextStyle(
+                                color = if (isSel) Ink.GROUND else Ink.TEXT_MUTED_V4,
+                                fontSize = 10.sp,
+                                fontFamily = Fonts.mono,
+                                fontWeight = FontWeight.Bold
+                            )
+                        )
+                    }
+                }
+            }
+
+            // Delta & Time Summary with tap-to-edit time pill
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val deltaText = if (counterInputMode == BookTrackMode.PERCENTAGE) "$draftPercent% read" else "Page $draftPage"
+
+                BasicText(
+                    text = deltaText,
+                    style = TextStyle(color = Ink.TEXT_WARM, fontSize = 10.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.SemiBold)
+                )
+
+                // Time Readout Pill (tap to type custom minutes or adjust)
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Ink.SURFACE_3)
+                        .border(1.dp, if (draftMinutes > 0) Ink.AMBER.copy(alpha = 0.5f) else Ink.HAIRLINE_V4, RoundedCornerShape(6.dp))
+                        .clickable {
+                            customMinutesInput = "$draftMinutes"
+                            showCustomMinutesSheet = true
+                        }
+                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    BasicText(
+                        text = if (draftMinutes == 0) "Add time" else "$draftMinutes min",
+                        style = TextStyle(
+                            color = if (draftMinutes > 0) Ink.AMBER else Ink.TEXT_MUTED_V4,
+                            fontSize = 10.sp,
+                            fontFamily = Fonts.mono,
+                            fontWeight = FontWeight.Bold
+                        )
+                    )
+                }
+            }
+
+            // Date Chip: [ TODAY ▾ ]
+            val dateChipLabel = formatDateChip(selectedDateEpochMillis)
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Ink.SURFACE_3)
+                    .clickable { showDatePickerSheet = true }
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
+            ) {
+                BasicText(
+                    text = dateChipLabel,
+                    style = TextStyle(color = Ink.BRASS, fontSize = 9.5.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold)
+                )
+            }
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
 
-        // 3. Bottom Action Buttons Bar matching hardware instrument design
+        // 4. Bottom Action Buttons Bar matching hardware instrument design
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -491,29 +682,42 @@ fun CounterView(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // CLOSE button
+            val hasChanges = draftPage != book.currentPage ||
+                    (counterInputMode == BookTrackMode.PERCENTAGE && draftPercent != (if (book.totalPages > 0) (book.currentPage * 100 / book.totalPages) else 0)) ||
+                    draftMinutes > 0
+
+            // Left Button: RESET if uncommitted changes, else SHELF
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(999.dp))
                     .background(Ink.SURFACE_2)
                     .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(999.dp))
                     .clickable {
-                        if (draftPage != lastCommitPage) {
-                            onSaveProgress(draftPage)
+                        if (hasChanges) {
+                            draftPage = book.currentPage
+                            draftPercent = if (book.totalPages > 0) ((book.currentPage.toFloat() / book.totalPages) * 100f).roundToInt().coerceIn(0, 100) else 0
+                            draftMinutes = prefilledMinutes ?: 0
+                            Feedback.tick(context)
+                        } else {
+                            onClose()
                         }
-                        onClose()
                     }
                     .padding(horizontal = 14.dp, vertical = 9.dp),
                 contentAlignment = Alignment.Center
             ) {
                 BasicText(
-                    text = "CLOSE",
-                    style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 11.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold)
+                    text = if (hasChanges) "Reset" else "Shelf",
+                    style = TextStyle(
+                        color = if (hasChanges) Ink.VERMILION else Ink.TEXT_MUTED_V4,
+                        fontSize = 11.sp,
+                        fontFamily = Fonts.mono,
+                        fontWeight = FontWeight.Bold
+                    )
                 )
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                // EDIT button
+                // Center: EDIT BOOK
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
@@ -524,62 +728,87 @@ fun CounterView(
                     contentAlignment = Alignment.Center
                 ) {
                     BasicText(
-                        text = "EDIT",
+                        text = "Edit book",
                         style = TextStyle(color = Ink.TEXT_WARM, fontSize = 11.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold)
                     )
                 }
 
-                // LOG PAST button
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(Ink.SURFACE_2)
-                        .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(999.dp))
-                        .clickable { onLogPastSession?.invoke() }
-                        .padding(horizontal = 14.dp, vertical = 9.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    BasicText(
-                        text = "LOG PAST",
-                        style = TextStyle(color = Ink.TEXT_WARM, fontSize = 11.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold)
-                    )
-                }
-
-                // Primary CONTINUE READING button
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(Ink.BRASS)
-                        .clickable {
-                            if (draftPage != lastCommitPage) {
-                                onSaveProgress(draftPage)
-                            }
-                            onStartFocusReading?.invoke()
-                        }
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.Start) {
+                // Right Primary CTA: START FOCUS <-> SAVE SESSION
+                if (!hasChanges) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Ink.BRASS)
+                            .clickable { onStartFocusReading?.invoke() }
+                            .padding(horizontal = 16.dp, vertical = 9.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
                         BasicText(
-                            text = "CONTINUE",
-                            style = TextStyle(color = Ink.GROUND, fontSize = 11.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold, lineHeight = 12.sp)
+                            text = "Start focus",
+                            style = TextStyle(color = Ink.GROUND, fontSize = 11.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold)
                         )
+                    }
+                } else {
+                    val deltaStr = if (counterInputMode == BookTrackMode.PERCENTAGE) {
+                        val savedPct = if (book.totalPages > 0) (book.currentPage * 100 / book.totalPages) else 0
+                        val d = draftPercent - savedPct
+                        if (d >= 0) "+$d%" else "$d%"
+                    } else {
+                        val d = draftPage - book.currentPage
+                        if (d >= 0) "+$d pgs" else "$d pgs"
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Ink.BRASS)
+                            .clickable {
+                                val finalTargetPage = if (counterInputMode == BookTrackMode.PERCENTAGE) {
+                                    ((draftPercent / 100.0) * book.totalPages).roundToInt().coerceIn(0, book.totalPages)
+                                } else {
+                                    draftPage
+                                }
+                                if (onCommitSession != null) {
+                                    onCommitSession.invoke(finalTargetPage, draftMinutes, selectedDateEpochMillis)
+                                } else {
+                                    onSaveProgress(finalTargetPage)
+                                    val pDelta = (finalTargetPage - book.currentPage).coerceAtLeast(0)
+                                    if (draftMinutes > 0 || pDelta > 0) {
+                                        onLogSession(
+                                            ReadingSessionLog(
+                                                bookId = book.id,
+                                                startPage = book.currentPage,
+                                                endPage = finalTargetPage,
+                                                pagesRead = pDelta,
+                                                durationMinutes = draftMinutes,
+                                                durationSeconds = draftMinutes * 60L,
+                                                timestampMillis = selectedDateEpochMillis,
+                                                manuallyLogged = true
+                                            )
+                                        )
+                                    }
+                                }
+                                draftMinutes = 0
+                                Feedback.success(context)
+                            }
+                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
                         BasicText(
-                            text = "READING",
-                            style = TextStyle(color = Ink.GROUND, fontSize = 11.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold, lineHeight = 12.sp)
+                            text = "Save session",
+                            style = TextStyle(color = Ink.GROUND, fontSize = 11.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold)
                         )
                     }
                 }
             }
         }
 
-        // Direct Page Jump Sheet
+        // Direct Page / Percentage Jump Sheet
         if (showJumpSheet) {
             NdotSheet(onDismiss = { showJumpSheet = false }) {
                 Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
-                    val isPct = book.trackMode == BookTrackMode.PERCENTAGE
+                    val isPct = counterInputMode == BookTrackMode.PERCENTAGE
                     BasicText(
-                        text = if (isPct) "JUMP TO PERCENTAGE (%)" else "JUMP TO PAGE",
+                        text = if (isPct) "SET TARGET PERCENTAGE (%)" else "SET TARGET PAGE",
                         style = TextStyle(color = Ink.AMBER, fontSize = 12.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold)
                     )
                     Spacer(Modifier.height(12.dp))
@@ -611,19 +840,22 @@ fun CounterView(
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(Ink.AMBER)
                                 .clickable {
-                                    val target = if (isPct) {
-                                        val targetPct = jumpInput.toIntOrNull()?.coerceIn(0, 100) ?: 0
-                                        if (book.totalPages > 0) (targetPct / 100f * book.totalPages).roundToInt().coerceIn(0, book.totalPages) else draftPage
+                                    val parsed = jumpInput.toIntOrNull() ?: 0
+                                    if (isPct) {
+                                        val cl = parsed.coerceIn(0, 100)
+                                        draftPercent = cl
+                                        draftPage = if (book.totalPages > 0) ((cl / 100.0) * book.totalPages).roundToInt().coerceIn(0, book.totalPages) else cl
                                     } else {
-                                        jumpInput.toIntOrNull()?.coerceIn(0, book.totalPages) ?: draftPage
+                                        val cl = parsed.coerceIn(0, maxOf(1, book.totalPages))
+                                        draftPage = cl
+                                        draftPercent = if (book.totalPages > 0) ((cl.toFloat() / book.totalPages) * 100f).roundToInt().coerceIn(0, 100) else 0
                                     }
-                                    draftPage = target
                                     Feedback.lock(context)
                                     showJumpSheet = false
                                 }
                                 .padding(horizontal = 18.dp, vertical = 12.dp)
                         ) {
-                            BasicText("JUMP", style = TextStyle(color = Ink.GROUND, fontSize = 13.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold))
+                            BasicText("SET", style = TextStyle(color = Ink.GROUND, fontSize = 13.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold))
                         }
                     }
 
@@ -642,8 +874,8 @@ fun CounterView(
                                     .background(Ink.SURFACE_2)
                                     .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(10.dp))
                                     .clickable {
-                                        val cur = jumpInput.toIntOrNull() ?: (if (isPct) ((draftPage.toFloat() / maxOf(1, book.totalPages)) * 100f).roundToInt() else draftPage)
-                                        val maxVal = if (isPct) 100 else book.totalPages
+                                        val cur = jumpInput.toIntOrNull() ?: (if (isPct) draftPercent else draftPage)
+                                        val maxVal = if (isPct) 100 else maxOf(1, book.totalPages)
                                         val next = (cur + delta).coerceIn(0, maxVal)
                                         jumpInput = "$next"
                                         Feedback.tick(context)
@@ -651,13 +883,107 @@ fun CounterView(
                                     .padding(vertical = 8.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                val label = if (isPct) (if (delta > 0) "+$delta%" else "$delta%") else (if (delta > 0) "+$delta" else "$delta")
+                                val label = if (delta > 0) "+$delta" else "$delta"
                                 BasicText(label, style = TextStyle(color = Ink.TEXT_WARM, fontSize = 11.sp, fontFamily = Fonts.mono))
                             }
                         }
                     }
                 }
             }
+        }
+
+        // Custom Minutes Input Sheet
+        if (showCustomMinutesSheet) {
+            NdotSheet(onDismiss = { showCustomMinutesSheet = false }) {
+                Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+                    BasicText(
+                        text = "SESSION READING TIME (MINUTES)",
+                        style = TextStyle(color = Ink.AMBER, fontSize = 12.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold)
+                    )
+                    Spacer(Modifier.height(12.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Ink.SURFACE_3)
+                                .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(12.dp))
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                        ) {
+                            BasicTextField(
+                                value = customMinutesInput,
+                                onValueChange = { customMinutesInput = it.filter { c -> c.isDigit() } },
+                                textStyle = TextStyle(color = Ink.TEXT_WARM, fontSize = 18.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold),
+                                cursorBrush = SolidColor(Ink.AMBER),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Ink.AMBER)
+                                .clickable {
+                                    val parsed = customMinutesInput.toIntOrNull() ?: 0
+                                    draftMinutes = parsed.coerceAtLeast(0)
+                                    Feedback.lock(context)
+                                    showCustomMinutesSheet = false
+                                }
+                                .padding(horizontal = 18.dp, vertical = 12.dp)
+                        ) {
+                            BasicText("SET", style = TextStyle(color = Ink.GROUND, fontSize = 13.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold))
+                        }
+                    }
+
+                    Spacer(Modifier.height(12.dp))
+
+                    // Quick Minute Increment Chips
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(-15, -5, 5, 15, 30).forEach { delta ->
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Ink.SURFACE_2)
+                                    .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        val cur = customMinutesInput.toIntOrNull() ?: draftMinutes
+                                        val next = (cur + delta).coerceAtLeast(0)
+                                        customMinutesInput = "$next"
+                                        draftMinutes = next
+                                        Feedback.tick(context)
+                                    }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                val label = if (delta > 0) "+${delta}m" else "${delta}m"
+                                BasicText(label, style = TextStyle(color = Ink.TEXT_WARM, fontSize = 11.sp, fontFamily = Fonts.mono))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Date Picker Sheet (Absorbs "Log past reading session")
+        // Full Interactive Month/Year Calendar Date Picker Sheet
+        if (showDatePickerSheet) {
+            SelectSessionDateSheet(
+                currentEpochMillis = selectedDateEpochMillis,
+                onDismiss = { showDatePickerSheet = false },
+                onSelectDate = { epoch ->
+                    selectedDateEpochMillis = epoch
+                    showDatePickerSheet = false
+                }
+            )
         }
     }
 }
@@ -784,7 +1110,7 @@ private fun DrawScope.drawFastenersExact() {
 }
 
 private fun DrawScope.drawSplitFlapCounterExact(
-    currentPage: Int,
+    currentVal: Int,
     totalPages: Int,
     isPercentage: Boolean
 ) {
@@ -823,8 +1149,8 @@ private fun DrawScope.drawSplitFlapCounterExact(
     )
 
     // 3. Digits computation (3 digits e.g. "0 0 3")
-    val displayNum = if (isPercentage) (currentPage * 100 / maxOf(1, totalPages)).coerceIn(0, 100) else currentPage
-    val digitsStr = String.format("%03d", displayNum.coerceIn(0, 999))
+    val displayNum = currentVal.coerceIn(0, 999)
+    val digitsStr = String.format("%03d", displayNum)
 
     drawIntoCanvas { canvas ->
         // Authentic condensed mechanical split-flap typography
@@ -969,11 +1295,24 @@ private fun DrawScope.drawSplitFlapCounterExact(
             letterSpacing = 0.12f
         }
 
-        val totalText = if (isPercentage) "/ 100" else "/ $totalPages"
-        val unitText = if (isPercentage) "%" else "PAGES"
+        val approxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xAAAE7B3B.toInt()
+            textSize = 9.0f
+            typeface = Typeface.create("monospace", Typeface.NORMAL)
+            letterSpacing = 0.04f
+        }
 
-        canvas.nativeCanvas.drawText(totalText, 248f, 119f, totalPaint)
-        canvas.nativeCanvas.drawText(unitText, 259f, 138f, pagesLabelPaint)
+        if (isPercentage) {
+            canvas.nativeCanvas.drawText("/ 100", 248f, 116f, totalPaint)
+            canvas.nativeCanvas.drawText("%", 259f, 134f, pagesLabelPaint)
+            if (totalPages > 0 && totalPages != 100) {
+                val estPages = ((currentVal / 100.0) * totalPages).roundToInt().coerceIn(0, totalPages)
+                canvas.nativeCanvas.drawText("≈ $estPages / $totalPages PGS", 248f, 150f, approxPaint)
+            }
+        } else {
+            canvas.nativeCanvas.drawText("/ $totalPages", 248f, 119f, totalPaint)
+            canvas.nativeCanvas.drawText("PAGES", 259f, 138f, pagesLabelPaint)
+        }
     }
 }
 
@@ -1477,7 +1816,7 @@ private fun DrawScope.drawTogglesExact(
             letterSpacing = 0.08f
             textAlign = Paint.Align.CENTER
         }
-        canvas.nativeCanvas.drawText("SOUND", 309f, 190f, textPaint)
+        canvas.nativeCanvas.drawText("SOUND", 309f, 187f, textPaint)
     }
 }
 
@@ -1525,13 +1864,40 @@ private fun DrawScope.drawFaderExact(
     for (i in 0..20) {
         val ty = FADER_TOP_Y + (i / 20f) * FADER_SPAN
         val isMajor = (i % 5 == 0)
-        val x1 = if (isMajor) 329f else 336f
+        val x1 = if (isMajor) 325f else 329f
         drawLine(
             color = if (isMajor) Color(0xFF9499A4) else Color(0xFF606570),
             start = Offset(x1, ty),
-            end = Offset(344f, ty),
+            end = Offset(335f, ty),
             strokeWidth = if (isMajor) 1.35f else 0.95f
         )
+    }
+
+    // Laser-etched scale calibration markings and TIME (MIN)
+    drawIntoCanvas { canvas ->
+        val tickLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x8A9499A4.toInt()
+            textSize = 5.6f
+            typeface = Typeface.create("monospace", Typeface.NORMAL)
+            textAlign = Paint.Align.RIGHT
+        }
+        val timeLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF7D838E.toInt()
+            textSize = 6.4f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            letterSpacing = 0.08f
+            textAlign = Paint.Align.CENTER
+        }
+
+        // TIME (MIN) etched cleanly BELOW the fader bezel at y = 404f
+        canvas.nativeCanvas.drawText("TIME (MIN)", 320f, 404f, timeLabelPaint)
+
+        // Calibration tick values strictly inside fader trough (x = 344.5f, right-aligned)
+        canvas.nativeCanvas.drawText("0", 344.5f, FADER_BOT_Y + 2.0f, tickLabelPaint)
+        canvas.nativeCanvas.drawText("30", 344.5f, FADER_BOT_Y - 0.50f * FADER_SPAN + 2.0f, tickLabelPaint)
+        canvas.nativeCanvas.drawText("60", 344.5f, FADER_BOT_Y - 0.675f * FADER_SPAN + 2.0f, tickLabelPaint)
+        canvas.nativeCanvas.drawText("120", 344.5f, FADER_BOT_Y - 0.90f * FADER_SPAN + 2.0f, tickLabelPaint)
+        canvas.nativeCanvas.drawText("180", 344.5f, FADER_TOP_Y + 2.0f, tickLabelPaint)
     }
 
     // 3. Dark Unlit Vertical Slot Track (Floor extends to Y=374)
@@ -1714,4 +2080,386 @@ private fun buildGearTeethPath(cx: Float, cy: Float): Path {
     }
     path.close()
     return path
+}
+
+/**
+ * Shared Full Interactive Month/Year Calendar Date Picker Sheet.
+ * Features:
+ * 1. Quick Select pill row: Today, Yesterday, 2 Days Ago.
+ * 2. Full Month & Year Calendar Grid with month/year jumper (JAN..DEC + Year stepper).
+ * 3. Future-day guard (dates after today disabled).
+ * 4. Solid Brass circle indicator for selected date.
+ */
+@Composable
+fun SelectSessionDateSheet(
+    currentEpochMillis: Long,
+    onDismiss: () -> Unit,
+    onSelectDate: (Long) -> Unit
+) {
+    val context = LocalContext.current
+    val initialDate = remember(currentEpochMillis) {
+        Instant.ofEpochMilli(currentEpochMillis).atZone(ZoneId.systemDefault()).toLocalDate()
+    }
+    var selectedDate by remember { mutableStateOf(initialDate) }
+    var displayedYearMonth by remember { mutableStateOf(YearMonth.from(initialDate)) }
+    var isSelectingMonthYear by remember { mutableStateOf(false) }
+
+    val today = remember { LocalDate.now() }
+    val maxYearMonth = remember { YearMonth.from(today) }
+
+    NdotSheet(onDismiss = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BasicText(
+                    text = "SELECT SESSION DATE",
+                    style = TextStyle(color = Ink.AMBER, fontSize = 12.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold)
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { onDismiss() }
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    BasicText("✕", style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 14.sp, fontFamily = Fonts.mono))
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            // 1. Quick Select Row (Today, Yesterday, 2 Days Ago)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf(
+                    "Today" to today,
+                    "Yesterday" to today.minusDays(1),
+                    "2d Ago" to today.minusDays(2)
+                ).forEach { (label, date) ->
+                    val isSel = selectedDate == date
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (isSel) Ink.BRASS else Ink.SURFACE_3)
+                            .border(1.dp, if (isSel) Ink.BRASS else Ink.HAIRLINE_V4, RoundedCornerShape(8.dp))
+                            .clickable {
+                                selectedDate = date
+                                displayedYearMonth = YearMonth.from(date)
+                                Feedback.tick(context)
+                            }
+                            .padding(vertical = 7.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        BasicText(
+                            text = label,
+                            style = TextStyle(
+                                color = if (isSel) Ink.GROUND else Ink.TEXT_WARM,
+                                fontSize = 10.sp,
+                                fontFamily = Fonts.mono,
+                                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal
+                            )
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            // 2. Month & Year Calendar Container
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Ink.SURFACE_2)
+                    .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(12.dp))
+                    .padding(10.dp)
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    // Header Bar: ◀ [ MONTH YEAR ▾ ] ▶
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // Previous Month Button
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    displayedYearMonth = displayedYearMonth.minusMonths(1)
+                                    Feedback.tick(context)
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            BasicText("◀", style = TextStyle(color = Ink.BRASS, fontSize = 12.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold))
+                        }
+
+                        // Center Month & Year Toggler (e.g. "JULY 2026 ▾")
+                        val monthYearFormatter = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.ENGLISH)
+                        val headerLabel = displayedYearMonth.format(monthYearFormatter).uppercase() + (if (isSelectingMonthYear) " ▴" else " ▾")
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(if (isSelectingMonthYear) Ink.SURFACE_3 else Color.Transparent)
+                                .clickable {
+                                    isSelectingMonthYear = !isSelectingMonthYear
+                                    Feedback.tick(context)
+                                }
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            BasicText(
+                                text = headerLabel,
+                                style = TextStyle(color = Ink.TEXT_WARM, fontSize = 12.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold)
+                            )
+                        }
+
+                        // Next Month Button (Disabled if already at current month)
+                        val canGoNext = displayedYearMonth < maxYearMonth
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(enabled = canGoNext) {
+                                    displayedYearMonth = displayedYearMonth.plusMonths(1)
+                                    Feedback.tick(context)
+                                }
+                                .padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            BasicText(
+                                text = "▶",
+                                style = TextStyle(
+                                    color = if (canGoNext) Ink.BRASS else Ink.TEXT_FAINT_V4.copy(alpha = 0.3f),
+                                    fontSize = 12.sp,
+                                    fontFamily = Fonts.mono,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+
+                    if (isSelectingMonthYear) {
+                        // Fast Month/Year Grid Selector
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            // Year stepper row
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable {
+                                            displayedYearMonth = displayedYearMonth.minusYears(1)
+                                            Feedback.tick(context)
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                                ) {
+                                    BasicText("◀", style = TextStyle(color = Ink.BRASS, fontSize = 12.sp, fontFamily = Fonts.mono))
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                BasicText(
+                                    text = "${displayedYearMonth.year}",
+                                    style = TextStyle(color = Ink.TEXT_WARM, fontSize = 14.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                val canNextYear = displayedYearMonth.year < today.year
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable(enabled = canNextYear) {
+                                            val nextYm = displayedYearMonth.plusYears(1)
+                                            displayedYearMonth = if (nextYm > maxYearMonth) maxYearMonth else nextYm
+                                            Feedback.tick(context)
+                                        }
+                                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                                ) {
+                                    BasicText(
+                                        text = "▶",
+                                        style = TextStyle(color = if (canNextYear) Ink.BRASS else Ink.TEXT_FAINT_V4.copy(alpha = 0.3f), fontSize = 12.sp, fontFamily = Fonts.mono)
+                                    )
+                                }
+                            }
+
+                            Spacer(Modifier.height(6.dp))
+
+                            // 12 Months Grid (3 rows x 4 cols)
+                            val months = listOf(
+                                "JAN", "FEB", "MAR", "APR",
+                                "MAY", "JUN", "JUL", "AUG",
+                                "SEP", "OCT", "NOV", "DEC"
+                            )
+                            months.chunked(4).forEachIndexed { rowIdx, rowMonths ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 3.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    rowMonths.forEachIndexed { colIdx, mName ->
+                                        val mNum = rowIdx * 4 + colIdx + 1
+                                        val ym = YearMonth.of(displayedYearMonth.year, mNum)
+                                        val isFutureMonth = ym > maxYearMonth
+                                        val isCurrent = ym == displayedYearMonth
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(if (isCurrent) Ink.BRASS else Ink.SURFACE_3)
+                                                .clickable(enabled = !isFutureMonth) {
+                                                    displayedYearMonth = ym
+                                                    isSelectingMonthYear = false
+                                                    Feedback.tick(context)
+                                                }
+                                                .padding(vertical = 8.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            BasicText(
+                                                text = mName,
+                                                style = TextStyle(
+                                                    color = when {
+                                                        isCurrent -> Ink.GROUND
+                                                        isFutureMonth -> Ink.TEXT_FAINT_V4.copy(alpha = 0.25f)
+                                                        else -> Ink.TEXT_WARM
+                                                    },
+                                                    fontSize = 11.sp,
+                                                    fontFamily = Fonts.mono,
+                                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        // 7-Column Days of Week Header: MO TU WE TH FR SA SU
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            listOf("MO", "TU", "WE", "TH", "FR", "SA", "SU").forEach { dName ->
+                                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                                    BasicText(
+                                        text = dName,
+                                        style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 10.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold)
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(Modifier.height(6.dp))
+
+                        // Day Cells Grid
+                        val firstDayOfWeek = displayedYearMonth.atDay(1).dayOfWeek.value // 1 (Mon) .. 7 (Sun)
+                        val offsetBlanks = firstDayOfWeek - 1
+                        val daysInMonth = displayedYearMonth.lengthOfMonth()
+                        val totalCells = offsetBlanks + daysInMonth
+                        val numRows = (totalCells + 6) / 7
+
+                        for (r in 0 until numRows) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 2.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                for (c in 0 until 7) {
+                                    val cellIdx = r * 7 + c
+                                    val dayNum = cellIdx - offsetBlanks + 1
+                                    if (dayNum in 1..daysInMonth) {
+                                        val date = displayedYearMonth.atDay(dayNum)
+                                        val isFuture = date.isAfter(today)
+                                        val isSelected = date == selectedDate
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(1.dp)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(if (isSelected) Ink.BRASS else Color.Transparent)
+                                                .clickable(enabled = !isFuture) {
+                                                    selectedDate = date
+                                                    Feedback.tick(context)
+                                                }
+                                                .padding(vertical = 6.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            BasicText(
+                                                text = String.format("%02d", dayNum),
+                                                style = TextStyle(
+                                                    color = when {
+                                                        isSelected -> Ink.GROUND
+                                                        isFuture -> Ink.TEXT_FAINT_V4.copy(alpha = 0.25f)
+                                                        else -> Ink.TEXT_WARM
+                                                    },
+                                                    fontSize = 11.sp,
+                                                    fontFamily = Fonts.mono,
+                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                                )
+                                            )
+                                        }
+                                    } else {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            // Action Buttons: [ CANCEL ] and [ USE <FORMATTED_DATE> ]
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Ink.SURFACE_3)
+                        .clickable { onDismiss() }
+                        .padding(vertical = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    BasicText("CANCEL", style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 11.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold))
+                }
+
+                val formattedChosen = selectedDate.format(DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.ENGLISH)).uppercase()
+                Box(
+                    modifier = Modifier
+                        .weight(2f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Ink.BRASS)
+                        .clickable {
+                            val epoch = selectedDate.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+                            Feedback.lock(context)
+                            onSelectDate(epoch)
+                        }
+                        .padding(vertical = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    BasicText(
+                        text = "USE $formattedChosen",
+                        style = TextStyle(color = Ink.GROUND, fontSize = 11.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold)
+                    )
+                }
+            }
+        }
+    }
 }

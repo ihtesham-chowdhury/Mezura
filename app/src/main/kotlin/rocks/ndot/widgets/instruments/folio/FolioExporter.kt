@@ -186,14 +186,25 @@ object FolioExporter {
     }
 
     fun shareExport(context: Context, content: String, mimeType: String, title: String) {
-        val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
-            type = mimeType
-            putExtra(android.content.Intent.EXTRA_SUBJECT, title)
-            putExtra(android.content.Intent.EXTRA_TEXT, content)
-            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            val folder = java.io.File(context.cacheDir, "shared_exports").apply { mkdirs() }
+            val extension = if (mimeType == "application/json") ".json" else ".csv"
+            val file = java.io.File.createTempFile("${rocks.ndot.widgets.BuildConfig.READING_APP_NAME.replace(' ', '-')}-reading-", extension, folder)
+            file.writeText(content)
+            val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                type = mimeType
+                putExtra(android.content.Intent.EXTRA_SUBJECT, title)
+                putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                clipData = android.content.ClipData.newUri(context.contentResolver, title, uri)
+                addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(android.content.Intent.createChooser(intent, title).apply {
+                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+            })
+        } catch (error: Exception) {
+            android.util.Log.w("FolioExporter", "Unable to share reading export", error)
+            android.widget.Toast.makeText(context, "Could not share reading export", android.widget.Toast.LENGTH_SHORT).show()
         }
-        context.startActivity(android.content.Intent.createChooser(intent, title).apply {
-            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-        })
     }
 }

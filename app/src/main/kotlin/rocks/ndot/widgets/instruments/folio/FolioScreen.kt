@@ -15,6 +15,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -24,6 +26,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -40,7 +45,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -119,39 +126,64 @@ enum class FolioSortOrder(val label: String) {
 
 @Composable
 fun FolioScreen(
+    initialTab: Int = 0,
+    initialBookId: String? = null,
+    prefilledMinutes: Int? = null,
     onNavigateToPomodoro: ((BookItem) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    LaunchedEffect(Unit) { rocks.ndot.widgets.instruments.folio.sync.DriveSyncCoordinator.requestSync(context) }
 
-    // Initialize BookStore
+    // Fast synchronous initial cache load (<4ms) guaranteeing Frame 1 rendering in 0ms
+    val books by BookStore.booksFlow.collectAsState(initial = remember { BookStore.getBooksImmediate(context) })
+    val sessions by BookStore.sessionsFlow.collectAsState(initial = remember { BookStore.getSessionsImmediate(context) })
+    var isInitialLoadComplete by remember { mutableStateOf(BookStore.isCacheLoaded()) }
+
+    // Pre-warm BookStore
     LaunchedEffect(Unit) {
-        BookStore.init(context)
+        BookStore.warmUpCache(context)
+        isInitialLoadComplete = true
     }
 
-    val books by BookStore.booksFlow.collectAsState()
-    val sessions by BookStore.sessionsFlow.collectAsState()
-
-    // Tab state (with default from AppPrefs)
+    // Tab state (with default from AppPrefs or passed initialTab)
     val savedDefaultTab = remember {
         AppPrefs.getDefault(context, AppPrefs.KEY_DEFAULT_FOLIO_TAB, "shelf")
     }
-    val initialTabIdx = when (savedDefaultTab) {
+    val fallbackTabIdx = when (savedDefaultTab) {
         "counter", "caliper" -> 1
         "stats" -> 2
         else -> 0
     }
-    var selectedTabIdx by remember { mutableIntStateOf(initialTabIdx) }
+    var selectedTabIdx by remember { mutableIntStateOf(if (initialTab in 0..2) initialTab else fallbackTabIdx) }
     val tabOptions = remember { listOf("Shelf", "Counter", "Stats") }
 
-    var selectedBookId by remember { mutableStateOf<String?>(null) }
+    var selectedBookId by remember { mutableStateOf<String?>(initialBookId) }
+    var pendingFocusMinutes by remember(prefilledMinutes) { mutableStateOf(prefilledMinutes) }
+
+    LaunchedEffect(initialTab, initialBookId, prefilledMinutes) {
+        if (initialBookId != null) {
+            selectedBookId = initialBookId
+        }
+        if (initialTab in 0..2) {
+            selectedTabIdx = initialTab
+        }
+        if (prefilledMinutes != null) {
+            pendingFocusMinutes = prefilledMinutes
+        }
+    }
+
     LaunchedEffect(books) {
         if (selectedBookId == null && books.isNotEmpty()) {
-            selectedBookId = books.first().id
+            val activeHero = BookStore.getActiveHeroBook(books)
+            selectedBookId = activeHero?.id ?: books.first().id
         }
     }
     val selectedBook = books.firstOrNull { it.id == selectedBookId } ?: books.firstOrNull()
 
+    var historyOpen by remember { mutableStateOf(false) }
+    var historyBook by remember { mutableStateOf<String?>(null) }
+    var driveOpen by remember { mutableStateOf(false) }
     // Modals
     var showAddSheet by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
@@ -161,6 +193,7 @@ fun FolioScreen(
     var editBook by remember { mutableStateOf<BookItem?>(null) }
     var logPastBook by remember { mutableStateOf<BookItem?>(null) }
     var bookActionTarget by remember { mutableStateOf<BookItem?>(null) }
+    var completeBookTarget by remember { mutableStateOf<BookItem?>(null) }
     var completionFlowState by remember { mutableStateOf<BookCompletionFlowState>(BookCompletionFlowState.Idle) }
 
     // Filter & Sort
@@ -169,42 +202,85 @@ fun FolioScreen(
     var searchQuery by remember { mutableStateOf("") }
     var isSearchActive by remember { mutableStateOf(false) }
 
-    // SAF Launchers for Excel & Drive
-    val exportExcelLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("application/vnd.ms-excel")
+    // Bookcase View & Studio State
+    var isBookcaseView by remember { mutableStateOf(AppPrefs.isBookcaseViewDefault(context)) }
+    var showBookcaseStudio by remember { mutableStateOf(false) }
+    var showEditPlaqueSheet by remember { mutableStateOf(false) }
+    var bookcasePrefs by remember { mutableStateOf(AppPrefs.getBookcasePrefs(context)) }
+    var bookcaseRevision by remember { mutableIntStateOf(0) }
+
+    fun updateBookcasePrefsLive(newPrefs: BookcasePrefs) {
+        bookcasePrefs = newPrefs
+        bookcaseRevision++
+        AppPrefs.saveBookcasePrefs(context, newPrefs)
+    }
+
+    fun updateBookPostureLive(bookId: String, newPosture: BookShelfPosture) {
+        BookStore.updateBookShelfPosture(context, bookId, newPosture)
+        bookActionTarget = bookActionTarget?.copy(shelfPosture = newPosture)
+        bookcaseRevision++
+    }
+
+    // SAF Launchers for Universal Library Data & Migration
+    val exportGoodreadsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/csv")
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                val ok = FolioExporter.exportToSpreadsheetXml(context, uri)
-                Toast.makeText(context, if (ok) "Exported library to Excel" else "Export failed", Toast.LENGTH_SHORT).show()
+                val csv = BookExportImportEngine.exportGoodreadsCsv(books, sessions)
+                val ok = BookExportImportEngine.exportTextToUri(context, uri, csv)
+                Toast.makeText(context, if (ok) "Exported Goodreads CSV to Downloads" else "Export failed", Toast.LENGTH_SHORT).show()
             }
         }
     }
 
-    val backupZipLauncher = rememberLauncherForActivityResult(
+    val exportStoryGraphLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val csv = BookExportImportEngine.exportStoryGraphCsv(books)
+                val ok = BookExportImportEngine.exportTextToUri(context, uri, csv)
+                Toast.makeText(context, if (ok) "Exported StoryGraph CSV to Downloads" else "Export failed", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val exportSessionsLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val csv = BookExportImportEngine.exportReadingSessionsCsv(books, sessions)
+                val ok = BookExportImportEngine.exportTextToUri(context, uri, csv)
+                Toast.makeText(context, if (ok) "Exported Reading Sessions CSV to Downloads" else "Export failed", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    val exportArchiveZipLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/zip")
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                val ok = DriveBackupManager.createBackupZip(context, uri)
-                Toast.makeText(context, if (ok) "Backup bundle saved to Drive" else "Backup failed", Toast.LENGTH_SHORT).show()
+                val ok = BookExportImportEngine.exportZipToUri(context, uri)
+                Toast.makeText(context, if (ok) "Saved full library archive ZIP" else "Export failed", Toast.LENGTH_SHORT).show()
             }
         }
     }
 
-    val restoreZipLauncher = rememberLauncherForActivityResult(
+    val importLibraryLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
             scope.launch {
-                val ok = DriveBackupManager.restoreFromZip(context, uri)
-                if (ok) {
-                    BookStore.loadAll(context)
-                    BookStore.loadSessions(context)
-                    Toast.makeText(context, "Library restored successfully", Toast.LENGTH_SHORT).show()
-                } else {
-                    Toast.makeText(context, "Restore failed", Toast.LENGTH_SHORT).show()
-                }
+                val summary = BookExportImportEngine.importLibrary(context, uri)
+                Toast.makeText(
+                    context,
+                    "Imported ${summary.totalImported} books (${summary.newBooks} new, ${summary.updatedBooks} updated)",
+                    Toast.LENGTH_LONG
+                ).show()
+                Feedback.confirmDefault(context)
             }
         }
     }
@@ -213,14 +289,18 @@ fun FolioScreen(
     val displayedBooks = remember(books, currentSort, currentFilter, searchQuery) {
         var list = books
         if (currentFilter != null) {
-            list = list.filter { it.status == currentFilter }
+            list = list.filter { book -> when (currentFilter) {
+                BookStatus.COMPLETED -> book.isCompletedBook
+                BookStatus.READING -> book.status == BookStatus.READING && !book.isCompletedBook
+                else -> book.status == currentFilter
+            } }
         }
         if (searchQuery.isNotBlank()) {
             val q = searchQuery.lowercase()
             list = list.filter { it.title.lowercase().contains(q) || it.author.lowercase().contains(q) }
         }
         when (currentSort) {
-            FolioSortOrder.RECENTLY_READ -> list.sortedByDescending { it.startedEpochMillis }
+            FolioSortOrder.RECENTLY_READ -> list.sortedByDescending { it.lastReadEpochMillis }
             FolioSortOrder.TITLE -> list.sortedBy { it.title.lowercase() }
             FolioSortOrder.AUTHOR -> list.sortedBy { it.author.lowercase() }
             FolioSortOrder.PROGRESS -> list.sortedByDescending { it.progressFraction }
@@ -244,11 +324,21 @@ fun FolioScreen(
                     0 -> { // Shelf
                         ShelfView(
                             books = displayedBooks,
+                            heroBook = BookStore.getActiveHeroBook(books),
+                            libraryEmpty = books.isEmpty(),
                             selectedBook = selectedBook,
                             currentSort = currentSort,
+                            bookcasePrefs = bookcasePrefs,
+                            bookcaseRevision = bookcaseRevision,
                             currentFilter = currentFilter,
                             scrollState = shelfScrollState,
                             topPadding = headerHeight,
+                            isBookcaseView = isBookcaseView,
+                            onToggleView = { isBc ->
+                                isBookcaseView = isBc
+                                AppPrefs.setBookcaseViewDefault(context, isBc)
+                            },
+                            onOpenBookcaseStudio = { showBookcaseStudio = true },
                             onOpenSortMenu = { showSortMenu = true },
                             onSelectFilter = { f -> currentFilter = f },
                             onSelectBook = { b ->
@@ -265,11 +355,17 @@ fun FolioScreen(
                                     focusBook = b
                                 }
                             },
+                            onOpenInCounter = { b ->
+                                selectedBookId = b.id
+                                selectedTabIdx = 1
+                                Feedback.tick(context)
+                            },
                             onAddFirstBook = { showAddSheet = true },
                             onBookLongClick = { b ->
                                 bookActionTarget = b
                                 Feedback.tick(context)
-                            }
+                            },
+                            onEditPlaque = { showEditPlaqueSheet = true }
                         )
                     }
                     1 -> { // Counter
@@ -277,30 +373,13 @@ fun FolioScreen(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(top = headerHeight)
-                                .padding(bottom = 108.dp)
+                                .navigationBarsPadding()
+                                .padding(bottom = rocks.ndot.widgets.kit.NavClearance - 14.dp)
                         ) {
                             if (selectedBook != null) {
                                 CounterView(
                                     book = selectedBook,
-                                    onSaveProgress = { newP ->
-                                        val wasCompleted = selectedBook.status == BookStatus.COMPLETED
-                                        val isCompletedNow = newP >= selectedBook.totalPages && selectedBook.totalPages > 0
-                                        val updated = selectedBook.copy(
-                                            currentPage = newP,
-                                            status = if (isCompletedNow) BookStatus.COMPLETED else selectedBook.status
-                                        )
-                                        BookStore.upsertBook(context, updated)
-                                        if (!wasCompleted && isCompletedNow) {
-                                            completionFlowState = BookCompletionFlowState.AwaitingStarRating(
-                                                book = updated,
-                                                initialRating = if (updated.rating in 1..5) updated.rating else 5
-                                            )
-                                        }
-                                    },
-                                    onLogSession = { log ->
-                                        BookStore.addSession(context, log)
-                                        Toast.makeText(context, "Logged ${log.pagesRead} pages (${log.durationMinutes}m)", Toast.LENGTH_SHORT).show()
-                                    },
+                                    prefilledMinutes = pendingFocusMinutes,
                                     onClose = { selectedTabIdx = 0 },
                                     onStartFocusReading = {
                                         if (onNavigateToPomodoro != null) {
@@ -310,7 +389,26 @@ fun FolioScreen(
                                         }
                                     },
                                     onEditBook = { editBook = selectedBook },
-                                    onLogPastSession = { logPastBook = selectedBook }
+                                    onCommitSession = { newPage, durationMinutes, sessionEpochMillis ->
+                                        val wasCompleted = selectedBook.isCompletedBook
+                                        val updated = BookStore.commitReadingSession(
+                                            context = context,
+                                            bookId = selectedBook.id,
+                                            newPage = newPage,
+                                            durationMinutes = durationMinutes,
+                                            sessionTimestampMillis = sessionEpochMillis,
+                                            isMeasuredByTimer = (pendingFocusMinutes != null && pendingFocusMinutes!! > 0)
+                                        )
+                                        pendingFocusMinutes = null
+                                        if (updated != null) {
+                                            if (!wasCompleted && updated.isCompletedBook) {
+                                                completionFlowState = BookCompletionFlowState.AwaitingStarRating(
+                                                    book = updated,
+                                                    initialRating = if (updated.rating in 1..5) updated.rating else 0
+                                                )
+                                            }
+                                        }
+                                    }
                                 )
                             } else {
                                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -374,7 +472,7 @@ fun FolioScreen(
                     // Center Title: READING
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         DotMatrixText(
-                            text = "READING",
+                            text = if (rocks.ndot.widgets.BuildConfig.IS_PAGE_TRACE) "PAGE TRACE" else "READING",
                             dotPitch = 2.4.dp,
                             litColor = Ink.TEXT_WARM,
                             glow = false
@@ -462,7 +560,9 @@ fun FolioScreen(
             NavSpacer()
         }
 
-        // Add Book Sheet
+        if (historyOpen) ReadingSessionsSheet(books, sessions, historyBook, onDismiss = { historyOpen = false; historyBook = null })
+    if (driveOpen) ReadingDriveSheet(onDismiss = { driveOpen = false })
+    // Add Book Sheet
         if (showAddSheet) {
             AddBookSheet(
                 onDismiss = { showAddSheet = false },
@@ -475,81 +575,278 @@ fun FolioScreen(
             )
         }
 
-        // Overflow Sheet (Export, Drive Backup, Restore)
+        // Overflow Sheet: Universal Library Data & Migration
         if (showOverflowMenu) {
             NdotSheet(onDismiss = { showOverflowMenu = false }) {
-                BasicText(
-                    "FOLIO ARCHIVE & DRIVE SYNC",
-                    style = TextStyle(color = Ink.BRASS, fontSize = 13.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold)
-                )
-                Spacer(Modifier.height(14.dp))
-                BasicText(
-                    "Export your library, reading logs, and covers with zero loss.",
-                    style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 12.sp, fontFamily = FontFamily.Default)
-                )
-                Spacer(Modifier.height(18.dp))
-
-                // Excel Export
-                Box(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Ink.SURFACE_3)
-                        .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(14.dp))
-                        .clickable {
-                            showOverflowMenu = false
-                            exportExcelLauncher.launch("mezura_library_export.xls")
-                        }
-                        .padding(14.dp)
+                        .verticalScroll(rememberScrollState())
                 ) {
-                    Column {
-                        BasicText("EXPORT EXCEL WORKBOOK (.XLS)", style = TextStyle(color = Ink.BRASS, fontSize = 12.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold))
-                        Spacer(Modifier.height(4.dp))
-                        BasicText("Spreadsheet with full Bengali and English support.", style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 11.sp))
+                BasicText("Reading sessions", Modifier.fillMaxWidth().clickable { showOverflowMenu = false; historyBook = null; historyOpen = true }.padding(14.dp), style = TextStyle(color = Ink.BRASS, fontSize = 15.sp))
+                BasicText("Google Drive sync", Modifier.fillMaxWidth().clickable { showOverflowMenu = false; driveOpen = true }.padding(14.dp), style = TextStyle(color = Ink.BRASS, fontSize = 15.sp))
+
+                    BasicText(
+                        "LIBRARY DATA & MIGRATION",
+                        style = TextStyle(color = Ink.BRASS, fontSize = 13.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold)
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    BasicText(
+                        "Export for Bookmory, Goodreads, StoryGraph, or create a full archive bundle.",
+                        style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 12.sp)
+                    )
+                    Spacer(Modifier.height(16.dp))
+
+                    // 1. Export Goodreads CSV
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Ink.SURFACE_3)
+                            .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(14.dp))
+                            .padding(14.dp)
+                    ) {
+                        Column {
+                            BasicText("EXPORT GOODREADS CSV", style = TextStyle(color = Ink.BRASS, fontSize = 12.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold))
+                            Spacer(Modifier.height(4.dp))
+                            BasicText("Compatible with Bookmory, Slowread, StoryGraph & Goodreads.", style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 11.sp))
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Ink.SURFACE_2)
+                                        .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            showOverflowMenu = false
+                                            exportGoodreadsLauncher.launch("goodreads_library_export.csv")
+                                        }
+                                        .padding(vertical = 9.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    BasicText("SAVE AS CSV", style = TextStyle(color = Ink.TEXT_WARM, fontSize = 11.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold))
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Ink.SURFACE_2)
+                                        .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            showOverflowMenu = false
+                                            val csv = BookExportImportEngine.exportGoodreadsCsv(books, sessions)
+                                            BookExportImportEngine.shareCsvFile(context, "goodreads_library_export.csv", csv, "Share Goodreads CSV")
+                                        }
+                                        .padding(vertical = 9.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    BasicText("SHARE", style = TextStyle(color = Ink.BRASS, fontSize = 11.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold))
+                                }
+                            }
+                        }
                     }
-                }
 
-                Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(10.dp))
 
-                // Drive Backup
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Ink.SURFACE_3)
-                        .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(14.dp))
-                        .clickable {
-                            showOverflowMenu = false
-                            backupZipLauncher.launch(DriveBackupManager.generateBackupFileName())
+                    // 2. Export StoryGraph CSV
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Ink.SURFACE_3)
+                            .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(14.dp))
+                            .padding(14.dp)
+                    ) {
+                        Column {
+                            BasicText("EXPORT STORYGRAPH CSV", style = TextStyle(color = Ink.BRASS, fontSize = 12.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold))
+                            Spacer(Modifier.height(4.dp))
+                            BasicText("Includes start & finish date ranges formatted for StoryGraph & Hardcover.", style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 11.sp))
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Ink.SURFACE_2)
+                                        .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            showOverflowMenu = false
+                                            exportStoryGraphLauncher.launch("storygraph_export.csv")
+                                        }
+                                        .padding(vertical = 9.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    BasicText("SAVE AS CSV", style = TextStyle(color = Ink.TEXT_WARM, fontSize = 11.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold))
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Ink.SURFACE_2)
+                                        .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            showOverflowMenu = false
+                                            val csv = BookExportImportEngine.exportStoryGraphCsv(books)
+                                            BookExportImportEngine.shareCsvFile(context, "storygraph_export.csv", csv, "Share StoryGraph CSV")
+                                        }
+                                        .padding(vertical = 9.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    BasicText("SHARE", style = TextStyle(color = Ink.BRASS, fontSize = 11.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold))
+                                }
+                            }
                         }
-                        .padding(14.dp)
-                ) {
-                    Column {
-                        BasicText("BACKUP BUNDLE TO GOOGLE DRIVE (.ZIP)", style = TextStyle(color = Ink.LED, fontSize = 12.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold))
-                        Spacer(Modifier.height(4.dp))
-                        BasicText("Packages library store, preferences, and all high-DPI book covers.", style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 11.sp))
                     }
-                }
 
-                Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(10.dp))
 
-                // Restore
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(Ink.SURFACE_3)
-                        .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(14.dp))
-                        .clickable {
-                            showOverflowMenu = false
-                            restoreZipLauncher.launch(arrayOf("application/zip", "application/octet-stream"))
+                    // 3. Export Complete Archive (.ZIP)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Ink.SURFACE_3)
+                            .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(14.dp))
+                            .padding(14.dp)
+                    ) {
+                        Column {
+                            BasicText("EXPORT COMPLETE ARCHIVE (.ZIP)", style = TextStyle(color = Ink.LED, fontSize = 12.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold))
+                            Spacer(Modifier.height(4.dp))
+                            BasicText("All books, reading session history, JSON database & cover images.", style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 11.sp))
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                val dateStamp = remember { SimpleDateFormat("yyyyMMdd", Locale.US).format(Date()) }
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Ink.SURFACE_2)
+                                        .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            showOverflowMenu = false
+                                            exportArchiveZipLauncher.launch("mezura_reading_archive_$dateStamp.zip")
+                                        }
+                                        .padding(vertical = 9.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    BasicText("SAVE AS ZIP", style = TextStyle(color = Ink.TEXT_WARM, fontSize = 11.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold))
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Ink.SURFACE_2)
+                                        .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            showOverflowMenu = false
+                                            BookExportImportEngine.shareZipArchive(context, "Share ${rocks.ndot.widgets.BuildConfig.READING_APP_NAME} Library Archive")
+                                        }
+                                        .padding(vertical = 9.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    BasicText("SHARE", style = TextStyle(color = Ink.LED, fontSize = 11.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold))
+                                }
+                            }
                         }
-                        .padding(14.dp)
-                ) {
-                    Column {
-                        BasicText("RESTORE FROM BACKUP (.ZIP)", style = TextStyle(color = Ink.TEXT_WARM, fontSize = 12.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold))
-                        Spacer(Modifier.height(4.dp))
-                        BasicText("Restores books and covers from previously saved backup.", style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 11.sp))
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    // 4. Export Reading Sessions (.CSV)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Ink.SURFACE_3)
+                            .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(14.dp))
+                            .padding(14.dp)
+                    ) {
+                        Column {
+                            BasicText("EXPORT READING SESSIONS (.CSV)", style = TextStyle(color = Ink.BRASS, fontSize = 12.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold))
+                            Spacer(Modifier.height(4.dp))
+                            BasicText("Detailed log of every reading session & duration.", style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 11.sp))
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Ink.SURFACE_2)
+                                        .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            showOverflowMenu = false
+                                            exportSessionsLauncher.launch("mezura_reading_sessions.csv")
+                                        }
+                                        .padding(vertical = 9.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    BasicText("SAVE AS CSV", style = TextStyle(color = Ink.TEXT_WARM, fontSize = 11.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold))
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(Ink.SURFACE_2)
+                                        .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            showOverflowMenu = false
+                                            val csv = BookExportImportEngine.exportReadingSessionsCsv(books, sessions)
+                                            BookExportImportEngine.shareCsvFile(context, "mezura_reading_sessions.csv", csv, "Share Reading Sessions CSV")
+                                        }
+                                        .padding(vertical = 9.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    BasicText("SHARE", style = TextStyle(color = Ink.BRASS, fontSize = 11.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold))
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    // 5. Import Library (CSV / ZIP)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Ink.SURFACE_3)
+                            .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(14.dp))
+                            .clickable {
+                                showOverflowMenu = false
+                                importLibraryLauncher.launch(arrayOf("text/*", "text/csv", "text/comma-separated-values", "application/zip", "application/json", "application/octet-stream", "*/*"))
+                            }
+                            .padding(14.dp)
+                    ) {
+                        Column {
+                            BasicText("IMPORT LIBRARY (CSV / ZIP)", style = TextStyle(color = Ink.TEXT_WARM, fontSize = 12.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold))
+                            Spacer(Modifier.height(4.dp))
+                            BasicText("Import from Goodreads, StoryGraph, Bookmory, or Mezura archive.", style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 11.sp))
+                            Spacer(Modifier.height(10.dp))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Ink.SURFACE_2)
+                                    .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(8.dp))
+                                    .padding(vertical = 9.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                BasicText("BROWSE & IMPORT FILE", style = TextStyle(color = Ink.TEXT_WARM, fontSize = 11.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold))
+                            }
+                        }
                     }
                 }
             }
@@ -593,11 +890,40 @@ fun FolioScreen(
             }
         }
 
+        // Bookcase Studio Customizer Sheet
+        if (showBookcaseStudio) {
+            BookcaseCustomizationSheet(
+                currentPrefs = bookcasePrefs,
+                onUpdatePrefs = { updated ->
+                    updateBookcasePrefsLive(updated)
+                },
+                onDismiss = { showBookcaseStudio = false }
+            )
+        }
+
+        // Bookcase Plaque Edit Sheet
+        if (showEditPlaqueSheet) {
+            BookcasePlaqueEditSheet(
+                currentText = AppPrefs.bookcasePlaqueText(context),
+                onDismiss = { showEditPlaqueSheet = false },
+                onSave = { newText ->
+                    AppPrefs.setBookcasePlaqueText(context, newText)
+                    showEditPlaqueSheet = false
+                    Feedback.confirmDefault(context)
+                }
+            )
+        }
+
         // Book Action Sheet (Tap on card or overflow)
         bookActionTarget?.let { b ->
             BookActionSheet(
+            onHistory = { historyBook = b.id; bookActionTarget = null; historyOpen = true },
+            showShelfPosture = selectedTabIdx == 0 && isBookcaseView && bookcasePrefs.layoutPreset != BookcaseLayoutPreset.COVER_GALLERY,
                 book = b,
                 onDismiss = { bookActionTarget = null },
+                onUpdatePosture = { newPosture ->
+                    updateBookPostureLive(b.id, newPosture)
+                },
                 onStartFocus = {
                     val target = b
                     bookActionTarget = null
@@ -618,6 +944,14 @@ fun FolioScreen(
                     val stats = BookStatsCalculator.compute(context, target, sessions)
                     completionFlowState = BookCompletionFlowState.SelectingShareStyle(stats)
                 },
+                onOpenRating = {
+                    val target = b
+                    bookActionTarget = null
+                    completionFlowState = BookCompletionFlowState.AwaitingStarRating(
+                        book = target,
+                        initialRating = if (target.rating in 1..5) target.rating else 0
+                    )
+                },
                 onEdit = {
                     val target = b
                     bookActionTarget = null
@@ -626,14 +960,13 @@ fun FolioScreen(
                 onLogPast = {
                     val target = b
                     bookActionTarget = null
-                    logPastBook = target
+                    selectedBookId = target.id
+                    selectedTabIdx = 1
                 },
-                onToggleStatus = {
-                    val newStatus = if (b.status == BookStatus.COMPLETED) BookStatus.READING else BookStatus.COMPLETED
-                    val updated = b.copy(status = newStatus, currentPage = if (newStatus == BookStatus.COMPLETED) b.totalPages else b.currentPage)
-                    BookStore.upsertBook(context, updated)
+                onCompleteBook = {
+                    val target = b
                     bookActionTarget = null
-                    Feedback.success(context)
+                    completeBookTarget = target
                 },
                 onDelete = {
                     BookStore.deleteBook(context, b.id)
@@ -663,7 +996,7 @@ fun FolioScreen(
                     if (!wasCompleted && isNowCompleted) {
                         completionFlowState = BookCompletionFlowState.AwaitingStarRating(
                             book = finalUpdated,
-                            initialRating = if (finalUpdated.rating in 1..5) finalUpdated.rating else 5
+                            initialRating = if (finalUpdated.rating in 1..5) finalUpdated.rating else 0
                         )
                     }
                 }
@@ -711,9 +1044,40 @@ fun FolioScreen(
                     if (!wasCompleted && isNowCompleted) {
                         completionFlowState = BookCompletionFlowState.AwaitingStarRating(
                             book = updatedBook,
-                            initialRating = if (updatedBook.rating in 1..5) updatedBook.rating else 5
+                            initialRating = if (updatedBook.rating in 1..5) updatedBook.rating else 0
                         )
                     }
+                }
+            )
+        }
+
+        // Complete Book & Log Final Portion Sheet (Fix 4)
+        completeBookTarget?.let { b ->
+            val bookSessions = remember(b.id, sessions) { sessions.filter { it.bookId == b.id } }
+            CompleteBookSheet(
+                book = b,
+                sessions = bookSessions,
+                onDismiss = { completeBookTarget = null },
+                onComplete = { durationMinutes, completionEpochMillis, rating ->
+                    val maxLimit = if (b.trackMode == BookTrackMode.PERCENTAGE) 100 else b.totalPages
+                    val updatedBook = BookStore.commitReadingSession(
+                        context = context,
+                        bookId = b.id,
+                        newPage = maxLimit,
+                        durationMinutes = durationMinutes,
+                        sessionTimestampMillis = completionEpochMillis,
+                        explicitRating = rating
+                    ) ?: b.copy(
+                        currentPage = maxLimit,
+                        status = BookStatus.COMPLETED,
+                        finishedEpochMillis = completionEpochMillis,
+                        rating = rating
+                    )
+                    completeBookTarget = null
+                    Feedback.success(context)
+                    val reloadedSessions = BookStore.loadSessions(context).filter { it.bookId == b.id }
+                    val stats = BookStatsCalculator.compute(context, updatedBook, reloadedSessions)
+                    completionFlowState = BookCompletionFlowState.SelectingShareStyle(stats)
                 }
             )
         }
@@ -759,6 +1123,7 @@ fun FolioScreen(
                 contextBook != null -> contextBook = null
                 focusBook != null -> focusBook = null
                 editBook != null -> editBook = null
+                completeBookTarget != null -> completeBookTarget = null
                 logPastBook != null -> logPastBook = null
                 bookActionTarget != null -> bookActionTarget = null
 
@@ -899,7 +1264,7 @@ fun ShelfBookStatusFooter(
     startedDateLabel: String,
     modifier: Modifier = Modifier
 ) {
-    val isFinished = isCompleted || starRating > 0
+    val isFinished = isCompleted
     Column(modifier = modifier.fillMaxWidth()) {
         if (!isFinished) {
             Box(
@@ -913,7 +1278,7 @@ fun ShelfBookStatusFooter(
                 Box(
                     modifier = Modifier
                         .fillMaxHeight()
-                        .fillMaxWidth(progressFraction.coerceIn(0.04f, 1f))
+                        .fillMaxWidth(progressFraction.coerceIn(0f, 1f))
                         .background(
                             Brush.horizontalGradient(
                                 listOf(Color(0xFFD69A4A), Color(0xFFF5C478))
@@ -929,9 +1294,9 @@ fun ShelfBookStatusFooter(
                     fontFamily = Fonts.sans
                 )
             )
-        } else {
+        } else if (starRating in 1..5) {
             Spacer(modifier = Modifier.height(6.dp))
-            ShelfUnclippedStarRow(rating = starRating.coerceIn(1, 5))
+            ShelfUnclippedStarRow(rating = starRating)
         }
     }
 }
@@ -972,144 +1337,418 @@ fun ShelfUnclippedStarRow(
 
 @Composable
 private fun ShelfView(
+    heroBook: BookItem?,
+    libraryEmpty: Boolean,
     books: List<BookItem>,
     selectedBook: BookItem?,
     currentSort: FolioSortOrder,
     currentFilter: BookStatus?,
+    bookcasePrefs: BookcasePrefs,
+    bookcaseRevision: Int = 0,
     scrollState: androidx.compose.foundation.ScrollState = rememberScrollState(),
     topPadding: androidx.compose.ui.unit.Dp = 118.dp,
+    isBookcaseView: Boolean,
+    onToggleView: (Boolean) -> Unit,
+    onOpenBookcaseStudio: () -> Unit,
     onOpenSortMenu: () -> Unit,
     onSelectFilter: (BookStatus?) -> Unit,
     onSelectBook: (BookItem) -> Unit,
     onContinueReading: (BookItem) -> Unit,
+    onOpenInCounter: (BookItem) -> Unit,
     onAddFirstBook: () -> Unit,
-    onBookLongClick: (BookItem) -> Unit
+    onBookLongClick: (BookItem) -> Unit,
+    onEditPlaque: () -> Unit
 ) {
-    if (books.isEmpty()) {
+    val context = LocalContext.current
+    if (BookStore.isCacheLoaded() && libraryEmpty) {
         EmptyShelfView(onAddFirstBook, topPadding = topPadding)
         return
     }
+    if (libraryEmpty) {
+        return
+    }
 
-    val heroBook = selectedBook ?: books.firstOrNull()
+    // Top Hero strictly shows active unfinished book, auto-rotating upon completion
+    // The active book is selected from the entire library.
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .scrollEdgeFade(topFadeHeight = 28.dp, bottomFadeHeight = 28.dp)
             .verticalScroll(scrollState)
-            .padding(horizontal = 16.dp)
     ) {
         Spacer(Modifier.height(topPadding + 6.dp))
 
-        // Hero "LAST READ" Card
-        if (heroBook != null) {
-            BasicText(
-                text = "LAST READ",
-                style = TextStyle(
-                    color = Ink.TEXT_MUTED_V4,
-                    fontSize = 11.sp,
-                    fontFamily = Fonts.mono,
-                    letterSpacing = 1.2.sp
-                )
-            )
-            Spacer(Modifier.height(8.dp))
+        // Hero "LAST READ" Card (rendered when in Grid view or when hero book is present)
+        if (!isBookcaseView) {
+            Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                if (heroBook != null) {
+                    Column {
+                        BasicText(
+                            text = "LAST READ",
+                            style = TextStyle(
+                                color = Ink.TEXT_MUTED_V4,
+                                fontSize = 11.sp,
+                                fontFamily = Fonts.mono,
+                                letterSpacing = 1.2.sp
+                            )
+                        )
+                        Spacer(Modifier.height(8.dp))
 
-            HeroBookCard(
-                book = heroBook,
-                onClick = { onBookLongClick(heroBook) },
-                onContinue = { onContinueReading(heroBook) },
-                onQuickStep = { onBookLongClick(heroBook) }
-            )
+                        HeroBookCard(
+                            book = heroBook,
+                            onClick = { onBookLongClick(heroBook) },
+                            onContinue = { onContinueReading(heroBook) },
+                            onQuickStep = { onOpenInCounter(heroBook) }
+                        )
 
-            Spacer(Modifier.height(18.dp))
+                        Spacer(Modifier.height(18.dp))
+                    }
+                } else {
+                    Column {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(20.dp))
+                                .background(Ink.SURFACE_1)
+                                .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(20.dp))
+                                .padding(18.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                BasicText(
+                                    text = "NO ACTIVE BOOK IN PROGRESS",
+                                    style = TextStyle(color = Ink.TEXT_WARM, fontSize = 12.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold)
+                                )
+                                BasicText(
+                                    text = "All books on your shelf are completed. Select a book below or add a new one to begin reading.",
+                                    style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 11.sp, fontFamily = Fonts.sans, textAlign = TextAlign.Center)
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Ink.BRASS)
+                                        .clickable { onAddFirstBook() }
+                                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                                ) {
+                                    BasicText("+ ADD BOOK", style = TextStyle(color = Ink.GROUND, fontSize = 11.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold))
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(18.dp))
+                    }
+                }
+            }
         }
 
-        // Sort & Filter Row
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+        // Shelf Header Controls: Sort dropdown, View Switcher [⊞ Grid | 🏛 Shelf], Studio trigger [🎨], and Filter chips
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
         ) {
-            // Sort Dropdown Button: ALL BOOKS ⌄
             Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable { onOpenSortMenu() }
-                    .padding(vertical = 4.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                // Sort Dropdown Button: ALL BOOKS ⌄
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onOpenSortMenu() }
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    BasicText(
+                        text = "${currentSort.label.uppercase()} ⌄",
+                        style = TextStyle(
+                            color = Ink.BRASS,
+                            fontSize = 11.sp,
+                            fontFamily = Fonts.mono,
+                            fontWeight = FontWeight.Bold
+                        )
+                    )
+                }
+
+                // Dual View Switcher + Bookcase Studio Trigger (Phase 5 Task T9: 34dp height, bespoke vector icons, spring animation)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (isBookcaseView) {
+                        Box(
+                            modifier = Modifier
+                                .sizeIn(minWidth = 44.dp, minHeight = 44.dp)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    onClick = onOpenBookcaseStudio
+                                )
+                                .semantics { contentDescription = "Shelf appearance" },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp, 34.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(Ink.SURFACE_2)
+                                    .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(9.dp)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Canvas(modifier = Modifier.size(18.dp, 16.dp)) {
+                                    val w = size.width
+                                    val h = size.height
+                                    val lineStroke = 1.3.dp.toPx()
+                                    val knobR = 2.4.dp.toPx()
+                                    val lineColor = Color(0x80F2EEE6)
+                                    val knobColor = Color(0xFFC98F47) // Ink.BRASS
+
+                                    // Line 1: top, knob on left
+                                    val y1 = h * 0.22f
+                                    drawLine(lineColor, Offset(0f, y1), Offset(w, y1), strokeWidth = lineStroke)
+                                    drawCircle(knobColor, radius = knobR, center = Offset(w * 0.30f, y1))
+
+                                    // Line 2: middle, knob on right
+                                    val y2 = h * 0.50f
+                                    drawLine(lineColor, Offset(0f, y2), Offset(w, y2), strokeWidth = lineStroke)
+                                    drawCircle(knobColor, radius = knobR, center = Offset(w * 0.70f, y2))
+
+                                    // Line 3: bottom, knob in center-left
+                                    val y3 = h * 0.78f
+                                    drawLine(lineColor, Offset(0f, y3), Offset(w, y3), strokeWidth = lineStroke)
+                                    drawCircle(knobColor, radius = knobR, center = Offset(w * 0.45f, y3))
+                                }
+                            }
+                        }
+                    }
+
+                    // Capsule Switcher: [ Grid | Shelf ]
+                    val springSpec = remember {
+                        spring<Color>(dampingRatio = 0.72f, stiffness = 500f)
+                    }
+                    val gridBgColor by animateColorAsState(
+                        targetValue = if (!isBookcaseView) Ink.BRASS else Color.Transparent,
+                        animationSpec = springSpec,
+                        label = "gridBg"
+                    )
+                    val gridFgColor by animateColorAsState(
+                        targetValue = if (!isBookcaseView) Ink.GROUND else Ink.TEXT_MUTED_V4,
+                        animationSpec = springSpec,
+                        label = "gridFg"
+                    )
+                    val shelfBgColor by animateColorAsState(
+                        targetValue = if (isBookcaseView) Ink.BRASS else Color.Transparent,
+                        animationSpec = springSpec,
+                        label = "shelfBg"
+                    )
+                    val shelfFgColor by animateColorAsState(
+                        targetValue = if (isBookcaseView) Ink.GROUND else Ink.TEXT_MUTED_V4,
+                        animationSpec = springSpec,
+                        label = "shelfFg"
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .height(34.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Ink.SURFACE_2)
+                            .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(999.dp))
+                            .padding(2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        // Grid Tab
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(gridBgColor)
+                                .clickable {
+                                    if (isBookcaseView) {
+                                        onToggleView(false)
+                                        Feedback.tick(context)
+                                    }
+                                }
+                                .padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                // Bespoke 2x2 Grid Icon
+                                Canvas(modifier = Modifier.size(12.dp, 12.dp)) {
+                                    val cell = 4.8.dp.toPx()
+                                    val gap = 2.4.dp.toPx()
+                                    val r = androidx.compose.ui.geometry.CornerRadius(1.2.dp.toPx(), 1.2.dp.toPx())
+                                    drawRoundRect(gridFgColor, topLeft = Offset(0f, 0f), size = Size(cell, cell), cornerRadius = r)
+                                    drawRoundRect(gridFgColor, topLeft = Offset(cell + gap, 0f), size = Size(cell, cell), cornerRadius = r)
+                                    drawRoundRect(gridFgColor, topLeft = Offset(0f, cell + gap), size = Size(cell, cell), cornerRadius = r)
+                                    drawRoundRect(gridFgColor, topLeft = Offset(cell + gap, cell + gap), size = Size(cell, cell), cornerRadius = r)
+                                }
+                                BasicText(
+                                    text = "GRID",
+                                    style = TextStyle(
+                                        color = gridFgColor,
+                                        fontSize = 10.5.sp,
+                                        fontFamily = Fonts.mono,
+                                        fontWeight = if (!isBookcaseView) FontWeight.Bold else FontWeight.Medium,
+                                        letterSpacing = 0.6.sp
+                                    )
+                                )
+                            }
+                        }
+
+                        // Shelf Tab
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(shelfBgColor)
+                                .clickable {
+                                    if (!isBookcaseView) {
+                                        onToggleView(true)
+                                        Feedback.tick(context)
+                                    }
+                                }
+                                .padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                // Bespoke Shelf with Books Icon
+                                Canvas(modifier = Modifier.size(13.dp, 12.dp)) {
+                                    val w = size.width
+                                    val h = size.height
+                                    val ledgeH = 1.4.dp.toPx()
+                                    drawLine(shelfFgColor, Offset(0f, h - ledgeH / 2), Offset(w, h - ledgeH / 2), strokeWidth = ledgeH)
+                                    val r = androidx.compose.ui.geometry.CornerRadius(0.8.dp.toPx(), 0.8.dp.toPx())
+                                    drawRoundRect(shelfFgColor, topLeft = Offset(0.5.dp.toPx(), 1.dp.toPx()), size = Size(2.6.dp.toPx(), h - ledgeH - 1.dp.toPx()), cornerRadius = r)
+                                    drawRoundRect(shelfFgColor, topLeft = Offset(3.8.dp.toPx(), 3.2.dp.toPx()), size = Size(2.8.dp.toPx(), h - ledgeH - 3.2.dp.toPx()), cornerRadius = r)
+                                    drawRoundRect(shelfFgColor, topLeft = Offset(7.3.dp.toPx(), 1.8.dp.toPx()), size = Size(2.6.dp.toPx(), h - ledgeH - 1.8.dp.toPx()), cornerRadius = r)
+                                }
+                                BasicText(
+                                    text = "SHELF",
+                                    style = TextStyle(
+                                        color = shelfFgColor,
+                                        fontSize = 10.5.sp,
+                                        fontFamily = Fonts.mono,
+                                        fontWeight = if (isBookcaseView) FontWeight.Bold else FontWeight.Medium,
+                                        letterSpacing = 0.6.sp
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            // Filter Chips (ALL, READING, DONE)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        null to "ALL",
+                        BookStatus.READING to "READING",
+                        BookStatus.COMPLETED to "DONE"
+                    ).forEach { (status, label) ->
+                        val isSel = currentFilter == status
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(if (isSel) Ink.BRASS else Ink.SURFACE_2)
+                                .clickable { onSelectFilter(status) }
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            BasicText(
+                                text = label,
+                                style = TextStyle(
+                                    color = if (isSel) Ink.GROUND else Ink.TEXT_MUTED_V4,
+                                    fontSize = 10.sp,
+                                    fontFamily = Fonts.mono,
+                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal
+                                )
+                            )
+                        }
+                    }
+                }
+
                 BasicText(
-                    text = "${currentSort.label.uppercase()} ⌄",
+                    text = "${books.size} ${if (books.size == 1) "BOOK" else "BOOKS"}",
                     style = TextStyle(
-                        color = Ink.BRASS,
-                        fontSize = 11.sp,
-                        fontFamily = Fonts.mono,
-                        fontWeight = FontWeight.Bold
+                        color = Ink.TEXT_MUTED_V4,
+                        fontSize = 10.sp,
+                        fontFamily = Fonts.mono
                     )
                 )
             }
-
-            // Filter Chips (ALL, READING, DONE)
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(
-                    null to "ALL",
-                    BookStatus.READING to "READING",
-                    BookStatus.COMPLETED to "DONE"
-                ).forEach { (status, label) ->
-                    val isSel = currentFilter == status
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(if (isSel) Ink.BRASS else Ink.SURFACE_2)
-                            .clickable { onSelectFilter(status) }
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        BasicText(
-                            text = label,
-                            style = TextStyle(
-                                color = if (isSel) Ink.GROUND else Ink.TEXT_MUTED_V4,
-                                fontSize = 10.sp,
-                                fontFamily = Fonts.mono,
-                                fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal
-                            )
-                        )
-                    }
-                }
-            }
         }
 
-        Spacer(Modifier.height(14.dp))
+        val topBookcaseSpacing = if (isBookcaseView) 24.dp else 14.dp
+        Spacer(Modifier.height(topBookcaseSpacing))
 
-        // 3-Column Shelf Grid (16dp margin, 12dp gutter)
-        val chunkedBooks = books.chunked(3)
-        chunkedBooks.forEach { rowBooks ->
-            Row(
+        Crossfade(targetState = isBookcaseView, label = "readingShelf") { shelfMode ->
+        if (shelfMode) {
+            // Full-width edge-to-edge Bookcase with plinth and dock vignette overlay
+            SlowReadBookcaseView(
+                books = books,
+                bookcasePrefs = bookcasePrefs,
+                bookcaseRevision = bookcaseRevision,
+                modifier = Modifier.fillMaxWidth(),
+                isScrollable = false,
+                onSelectBook = onSelectBook,
+                onBookLongClick = onBookLongClick,
+                onEditPlaque = onEditPlaque,
+                onOpenStudio = onOpenBookcaseStudio
+            )
+            Spacer(modifier = Modifier.height(92.dp))
+        } else {
+            // 3-Column Shelf Grid
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    .padding(horizontal = 16.dp)
             ) {
-                for (i in 0 until 3) {
-                    if (i < rowBooks.size) {
-                        val book = rowBooks[i]
-                        ShelfGridItem(
-                            book = book,
-                            modifier = Modifier.weight(1f),
-                            onClick = { onSelectBook(book) },
-                            onLongClick = { onBookLongClick(book) }
-                        )
-                    } else {
-                        Spacer(modifier = Modifier.weight(1f))
+                val chunkedBooks = books.chunked(3)
+                chunkedBooks.forEach { rowBooks ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        for (i in 0 until 3) {
+                            if (i < rowBooks.size) {
+                                val book = rowBooks[i]
+                                ShelfGridItem(
+                                    book = book,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { onSelectBook(book) },
+                                    onLongClick = { onBookLongClick(book) }
+                                )
+                            } else {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
                     }
                 }
+                Spacer(modifier = Modifier.height(148.dp))
             }
         }
-
-        // 148.dp bottom clearance spacer so last row of books clears the floating drawer bar completely
-        Spacer(modifier = Modifier.height(148.dp))
+        }
     }
 }
-
 @Composable
 private fun HeroBookCard(
     book: BookItem,
@@ -1150,7 +1789,7 @@ private fun HeroBookCard(
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            val isHeroFinished = book.status == BookStatus.COMPLETED || book.rating > 0 || (book.totalPages > 0 && book.currentPage >= book.totalPages)
+            val isHeroFinished = book.isCompletedBook
             // Cover Image 96x144dp, radius 12dp
             CoverImage(
                 book = book,
@@ -1217,15 +1856,21 @@ private fun HeroBookCard(
 
                 Spacer(Modifier.height(2.dp))
 
-                // Page count LED format: 187 / 320 · 58% or 58%
+                // Page count LED format: 187 / 320 · 58% or 58% (tap opens The Counter)
                 val pct = if (book.totalPages > 0) (book.currentPage * 100 / book.totalPages) else 0
                 val progressText = if (book.trackMode == BookTrackMode.PERCENTAGE) "$pct%" else "${book.currentPage} / ${book.totalPages} · $pct%"
-                DotMatrixText(
-                    text = progressText,
-                    dotPitch = 2.0.dp,
-                    litColor = Ink.LED,
-                    glow = false
-                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { onQuickStep() }
+                ) {
+                    DotMatrixText(
+                        text = progressText,
+                        dotPitch = 2.0.dp,
+                        litColor = Ink.LED,
+                        glow = false
+                    )
+                }
 
                 Spacer(Modifier.height(6.dp))
 
@@ -1285,15 +1930,15 @@ private fun ShelfGridItem(
 
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(6.dp))
             .clickable { onClick() }
     ) {
-        val isFinishedBook = book.status == BookStatus.COMPLETED || book.rating > 0 || (book.totalPages > 0 && book.currentPage >= book.totalPages)
-        // Real Cover Image or Deterministic Fallback
+        val isFinishedBook = book.isCompletedBook
+        // ReadEra clean flat portrait cover with 3dp subtle corners
         CoverImage(
             book = book,
-            cornerRadius = 12.dp,
-            showProgressBar = !isFinishedBook,
+            cornerRadius = 3.dp,
+            showProgressBar = false,
             onClick = onClick,
             onLongClick = onLongClick,
             modifier = Modifier.fillMaxWidth()
@@ -1301,11 +1946,11 @@ private fun ShelfGridItem(
 
         Spacer(Modifier.height(6.dp))
 
-        // Fixed 2-Line Height Title Container — Guarantees Stars Below Align Horizontally!
+        // Fixed 2-Line Height Title Container — Guarantees Metadata Below Aligns Horizontally!
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(38.dp),
+                .height(34.dp),
             contentAlignment = Alignment.TopStart
         ) {
             BasicText(
@@ -1314,10 +1959,25 @@ private fun ShelfGridItem(
                 overflow = TextOverflow.Ellipsis,
                 style = TextStyle(
                     color = Ink.TEXT_WARM,
-                    fontSize = 13.sp,
+                    fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     fontFamily = FontFamily.Default,
-                    lineHeight = 17.sp
+                    lineHeight = 16.sp
+                )
+            )
+        }
+
+        // 1-line muted author (ReadEra-style metadata)
+        if (book.author.isNotBlank()) {
+            Spacer(Modifier.height(1.dp))
+            BasicText(
+                text = book.author,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = TextStyle(
+                    color = Ink.TEXT_MUTED_V4,
+                    fontSize = 10.5.sp,
+                    fontFamily = FontFamily.Default
                 )
             )
         }
@@ -1325,7 +1985,7 @@ private fun ShelfGridItem(
         Spacer(Modifier.height(2.dp))
 
         // Rating or Started on date with progress line
-        val isCompleted = book.status == BookStatus.COMPLETED || book.rating > 0 || (book.totalPages > 0 && book.currentPage >= book.totalPages)
+        val isCompleted = book.isCompletedBook
         ShelfBookStatusFooter(
             isCompleted = isCompleted,
             progressFraction = book.progressFraction,
@@ -1408,6 +2068,7 @@ private fun AddBookSheet(
     var trackMode by remember { mutableStateOf(BookTrackMode.PAGES) }
     var status by remember { mutableStateOf(BookStatus.READING) }
     var customCoverPath by remember { mutableStateOf<String?>(null) }
+    var pickedCoverUrl by remember { mutableStateOf<String?>(null) }
     var showSearchOnlineSheet by remember { mutableStateOf(false) }
     var showOnlineCoverPicker by remember { mutableStateOf(false) }
 
@@ -2049,9 +2710,9 @@ private fun AddBookSheet(
                                     currentPage = 0,
                                     categories = chosenCand?.categories ?: listOf("General"),
                                     coverLocalPath = localCoverName,
-                                    coverRemoteUrl = coverUrl,
+                                    coverRemoteUrl = pickedCoverUrl ?: coverUrl,
                                     customCoverPath = customCoverPath,
-                                    rating = 5,
+                                    rating = 0,
                                     status = status,
                                     trackMode = trackMode
                                 )
@@ -2101,8 +2762,9 @@ private fun AddBookSheet(
         OnlineCoverPickerDialog(
             initialQuery = "${title.trim()} ${author.trim()}".trim(),
             bookId = "new_${System.currentTimeMillis()}",
-            onCoverSelected = { localPath, _ ->
+            onCoverSelected = { localPath, remoteUrl ->
                 customCoverPath = localPath
+                pickedCoverUrl = remoteUrl
                 showOnlineCoverPicker = false
             },
             onDismiss = { showOnlineCoverPicker = false }
@@ -2676,6 +3338,7 @@ private fun BookEditSheet(
     var status by remember { mutableStateOf(book.status) }
     var categoriesStr by remember { mutableStateOf(book.categories.joinToString(", ")) }
     var customCoverPath by remember { mutableStateOf(book.customCoverPath) }
+    var pickedCoverUrl by remember(book.id) { mutableStateOf(book.coverRemoteUrl) }
     var showOnlineCoverSearch by remember { mutableStateOf(false) }
 
     // Device gallery image picker
@@ -3038,16 +3701,25 @@ private fun BookEditSheet(
                         .background(Ink.BRASS)
                         .clickable {
                             val totalP = totalPagesStr.toIntOrNull()?.coerceAtLeast(1) ?: book.totalPages
-                            val curP = currentPageStr.toIntOrNull()?.coerceIn(0, totalP) ?: book.currentPage
+                            val curP = currentPageStr.toIntOrNull()?.coerceIn(0, if (trackMode == BookTrackMode.PERCENTAGE) 100 else totalP) ?: book.currentPage
                             val cats = categoriesStr.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+                            val maxLimit = if (trackMode == BookTrackMode.PERCENTAGE) 100 else totalP
+                            val clampedCurP = curP.coerceIn(0, maxLimit)
+                            val isDone = clampedCurP >= maxLimit && maxLimit > 0
+                            val finalStatus = if (isDone) BookStatus.COMPLETED else status
+                            val finalFinished = if (finalStatus == BookStatus.COMPLETED) (book.finishedEpochMillis ?: System.currentTimeMillis()) else null
+                            val finalRating = if (finalStatus == BookStatus.READING && book.status == BookStatus.COMPLETED) 0 else book.rating
                             val updated = book.copy(
                                 title = title.trim().ifEmpty { book.title },
                                 author = author.trim().ifEmpty { book.author },
                                 totalPages = totalP,
-                                currentPage = curP,
-                                status = status,
+                                currentPage = clampedCurP,
+                                status = finalStatus,
+                                finishedEpochMillis = finalFinished,
+                                rating = finalRating,
                                 categories = if (cats.isNotEmpty()) cats else book.categories,
                                 customCoverPath = customCoverPath,
+                                coverRemoteUrl = pickedCoverUrl,
                                 trackMode = trackMode
                             )
                             onSave(updated)
@@ -3069,8 +3741,9 @@ private fun BookEditSheet(
         OnlineCoverPickerDialog(
             initialQuery = "${title.trim()} ${author.trim()}".trim(),
             bookId = book.id,
-            onCoverSelected = { localPath, _ ->
+            onCoverSelected = { localPath, remoteUrl ->
                 customCoverPath = localPath
+                pickedCoverUrl = remoteUrl
                 showOnlineCoverSearch = false
             },
             onDismiss = { showOnlineCoverSearch = false }
@@ -3347,19 +4020,22 @@ private fun LogPastSessionSheet(
 
 @Composable
 private fun BookActionSheet(
+    onHistory: () -> Unit,
+    showShelfPosture: Boolean = false,
     book: BookItem,
     onDismiss: () -> Unit,
+    onUpdatePosture: (BookShelfPosture) -> Unit = {},
     onStartFocus: () -> Unit,
     onOpenCaliper: () -> Unit,
     onOpenStatsStudio: () -> Unit,
+    onOpenRating: (() -> Unit)? = null,
     onEdit: () -> Unit,
     onLogPast: () -> Unit,
-    onToggleStatus: () -> Unit,
+    onCompleteBook: () -> Unit,
     onDelete: () -> Unit
 ) {
     val context = LocalContext.current
-    var currentBook by remember(book) { mutableStateOf(book) }
-    var showJumpDialog by remember { mutableStateOf(false) }
+    val isCompleted = book.isCompletedBook
 
     NdotSheet(onDismiss = onDismiss) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -3369,33 +4045,33 @@ private fun BookActionSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 CoverImage(
-                    book = currentBook,
+                    book = book,
                     cornerRadius = 8.dp,
                     modifier = Modifier.size(48.dp, 72.dp)
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     BasicText(
-                        text = currentBook.title,
+                        text = book.title,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         style = TextStyle(color = Ink.TEXT_WARM, fontSize = 15.sp, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Default)
                     )
                     Spacer(Modifier.height(2.dp))
                     BasicText(
-                        text = "By ${currentBook.author}",
+                        text = "By ${book.author}",
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 12.sp, fontFamily = FontFamily.Default)
                     )
                     Spacer(Modifier.height(4.dp))
-                    val pct = if (currentBook.totalPages > 0) (currentBook.currentPage * 100 / currentBook.totalPages) else 0
-                    val progressText = if (currentBook.trackMode == BookTrackMode.PERCENTAGE) "$pct%" else "${currentBook.currentPage} / ${currentBook.totalPages} · $pct%"
+                    val pct = if (book.totalPages > 0) (book.currentPage * 100 / book.totalPages) else 0
+                    val progressText = if (book.trackMode == BookTrackMode.PERCENTAGE) "$pct%" else "${book.currentPage} / ${book.totalPages} · $pct%"
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
                             .clip(RoundedCornerShape(6.dp))
                             .background(Ink.SURFACE_3.copy(alpha = 0.6f))
-                            .clickable { showJumpDialog = true }
+                            .clickable { onOpenCaliper() }
                             .padding(horizontal = 6.dp, vertical = 3.dp)
                     ) {
                         DotMatrixText(
@@ -3404,62 +4080,187 @@ private fun BookActionSheet(
                             litColor = Ink.LED,
                             glow = false
                         )
-                        Spacer(Modifier.width(4.dp))
-                        BasicText("✎", style = TextStyle(color = Ink.BRASS, fontSize = 11.sp))
                     }
                 }
             }
 
-            Spacer(Modifier.height(18.dp))
+            if (showShelfPosture) {
+            Spacer(Modifier.height(14.dp))
 
-            // Primary CTA: START FOCUS READING
-            Box(
+            // Shelf Display Posture selector
+            var selectedPosture by remember(book.id, book.shelfPosture) { mutableStateOf(book.shelfPosture) }
+
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Ink.BRASS)
-                    .clickable { onStartFocus() },
-                contentAlignment = Alignment.Center
+                    .background(Ink.SURFACE_2)
+                    .padding(12.dp)
             ) {
                 BasicText(
-                    text = "START FOCUS READING",
-                    style = TextStyle(color = Ink.GROUND, fontSize = 13.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold)
+                    text = "SHELF DISPLAY POSTURE",
+                    style = TextStyle(
+                        color = Ink.TEXT_MUTED_V4,
+                        fontSize = 10.sp,
+                        fontFamily = Fonts.mono,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 1.sp
+                    )
                 )
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(
+                        Triple(BookShelfPosture.AUTO, "Auto", 0),
+                        Triple(BookShelfPosture.SPINE_VERTICAL, "Spine", 1),
+                        Triple(BookShelfPosture.FRONT_COVER, "Cover", 2),
+                        Triple(BookShelfPosture.HORIZONTAL_STACK, "Stack", 3)
+                    ).forEach { (posture, label, typeIdx) ->
+                        val isSel = selectedPosture == posture
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (isSel) Ink.SURFACE_3 else Ink.SURFACE_1)
+                                .border(
+                                    width = if (isSel) 1.5.dp else 1.dp,
+                                    color = if (isSel) Ink.BRASS else Ink.HAIRLINE_V4,
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                .clickable {
+                                    selectedPosture = posture
+                                    onUpdatePosture(posture)
+                                    Feedback.tick(context)
+                                }
+                                .padding(vertical = 8.dp, horizontal = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Box(
+                                    modifier = Modifier.size(32.dp, 30.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Canvas(modifier = Modifier.fillMaxSize()) {
+                                        val cw = size.width
+                                        val ch = size.height
+                                        when (typeIdx) {
+                                            0 -> { // Auto: Mixed shelf silhouette with sparkle
+                                                drawRect(Color(0xFF8E5C31), topLeft = Offset(0f, ch - 3f), size = Size(cw, 3f))
+                                                drawRect(Color(0xFF3B5270), topLeft = Offset(4f, ch - 22f), size = Size(4f, 19f))
+                                                drawRect(Color(0xFF8B3A42), topLeft = Offset(10f, ch - 24f), size = Size(5f, 21f))
+                                                drawCircle(Ink.BRASS, radius = 2.5f, center = Offset(cw - 8f, 8f))
+                                            }
+                                            1 -> { // Spine: Vertical book spine with binding ribs
+                                                drawRect(Color(0xFF8E5C31), topLeft = Offset(0f, ch - 3f), size = Size(cw, 3f))
+                                                val sw = 10f
+                                                val sh = 25f
+                                                val sx = (cw - sw) / 2f
+                                                val sy = ch - sh - 3f
+                                                drawRect(Color(0xFF382218), topLeft = Offset(sx, sy), size = Size(sw, sh))
+                                                drawRect(
+                                                    Brush.horizontalGradient(listOf(Color(0x50000000), Color.Transparent, Color(0x30FFFFFF))),
+                                                    topLeft = Offset(sx, sy),
+                                                    size = Size(sw, sh)
+                                                )
+                                                for (r in listOf(0.25f, 0.50f, 0.75f)) {
+                                                    val ry = sy + sh * r
+                                                    drawLine(Color(0x50FFFFFF), Offset(sx + 1f, ry - 0.8f), Offset(sx + sw - 1f, ry - 0.8f), 0.8f)
+                                                    drawLine(Color(0x70000000), Offset(sx + 1f, ry + 0.8f), Offset(sx + sw - 1f, ry + 0.8f), 1f)
+                                                }
+                                            }
+                                            2 -> { // Cover: 3D angled front cover with paper edge
+                                                drawRect(Color(0xFF8E5C31), topLeft = Offset(0f, ch - 3f), size = Size(cw, 3f))
+                                                val bw = 18f
+                                                val bh = 24f
+                                                val bx = (cw - bw - 3f) / 2f
+                                                val by = ch - bh - 3f
+                                                drawRect(Color(0xFF2C3E50), topLeft = Offset(bx, by), size = Size(bw, bh))
+                                                drawRect(Color(0xFFEDE6D6), topLeft = Offset(bx + bw, by + 1.5f), size = Size(3f, bh - 1.5f))
+                                                drawRect(Color(0x35000000), topLeft = Offset(bx, by), size = Size(2f, bh))
+                                            }
+                                            3 -> { // Stack: 2 horizontal books flat
+                                                drawRect(Color(0xFF8E5C31), topLeft = Offset(0f, ch - 3f), size = Size(cw, 3f))
+                                                val stW = 24f
+                                                val stH = 5.5f
+                                                val stX = (cw - stW) / 2f
+                                                drawRect(Color(0xFF1C3A27), topLeft = Offset(stX, ch - 3f - stH), size = Size(stW, stH))
+                                                drawRect(Color(0xFF6B3E26), topLeft = Offset(stX + 1.5f, ch - 3f - (stH * 2)), size = Size(stW - 3f, stH))
+                                            }
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                BasicText(
+                                    text = label,
+                                    style = TextStyle(
+                                        color = if (isSel) Ink.BRASS else Ink.TEXT_WARM,
+                                        fontSize = 10.sp,
+                                        fontFamily = Fonts.mono,
+                                        fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
-            Spacer(Modifier.height(8.dp))
+            }
+            Spacer(Modifier.height(16.dp))
 
-            ContextActionRow("Jump to page / Update progress") { showJumpDialog = true }
-            ContextActionRow("Open in Counter") { onOpenCaliper() }
-            ContextActionRow("Share Book Report") { onOpenStatsStudio() }
-            ContextActionRow("Edit book details & cover") { onEdit() }
-            ContextActionRow("Log past reading session") { onLogPast() }
-            ContextActionRow(if (currentBook.status == BookStatus.COMPLETED) "Mark as in-progress" else "Mark as completed") { onToggleStatus() }
-            ContextActionRow("Delete book from shelf", textColor = Ink.VERMILION) { onDelete() }
+            ContextActionRow("Reading sessions") { onHistory() }
+        if (!isCompleted) {
+                // In-Progress Book:
+                // 1. Primary CTA (Brass Pill): START FOCUS READING
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Ink.BRASS)
+                        .clickable { onStartFocus() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    BasicText(
+                        text = "START FOCUS READING",
+                        style = TextStyle(color = Ink.GROUND, fontSize = 13.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold)
+                    )
+                }
+
+                Spacer(Modifier.height(8.dp))
+
+                ContextActionRow("Open in counter") { onOpenCaliper() }
+                ContextActionRow("Edit book details") { onEdit() }
+                ContextActionRow("Mark as completed") { onCompleteBook() }
+                ContextActionRow("Delete book from shelf", textColor = Ink.VERMILION) { onDelete() }
+            } else {
+                // Completed Book:
+                // 1. Primary CTA (Brass Pill): SHARE READING REPORT
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Ink.BRASS)
+                        .clickable { onOpenStatsStudio() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    BasicText(
+                        text = "SHARE READING REPORT",
+                        style = TextStyle(color = Ink.GROUND, fontSize = 13.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold)
+                    )
+                }
+
+                Spacer(Modifier.height(8.dp))
+
+                ContextActionRow("Edit rating & review") { onOpenRating?.invoke() ?: onOpenStatsStudio() }
+                ContextActionRow("Open in counter") { onOpenCaliper() }
+                ContextActionRow("Edit book details") { onEdit() }
+                ContextActionRow("Delete book from shelf", textColor = Ink.VERMILION) { onDelete() }
+            }
         }
-    }
-
-    if (showJumpDialog) {
-        NumericPageInputDialog(
-            title = if (currentBook.trackMode == BookTrackMode.PERCENTAGE) "JUMP TO PERCENTAGE" else "JUMP TO PAGE",
-            initialPage = currentBook.currentPage,
-            maxPage = currentBook.totalPages,
-            isPercentage = currentBook.trackMode == BookTrackMode.PERCENTAGE,
-            onDismiss = { showJumpDialog = false },
-            onConfirm = { targetPage ->
-                val isComplete = (currentBook.totalPages > 0 && targetPage >= currentBook.totalPages) ||
-                        (currentBook.trackMode == BookTrackMode.PERCENTAGE && targetPage >= 100)
-                val newStatus = if (isComplete) BookStatus.COMPLETED else BookStatus.READING
-                val updated = currentBook.copy(
-                    currentPage = targetPage,
-                    status = newStatus
-                )
-                currentBook = updated
-                BookStore.upsertBook(context, updated)
-                Feedback.success(context)
-            }
-        )
     }
 }
 
@@ -3569,3 +4370,608 @@ private fun NumericPageInputDialog(
     }
 }
 
+/**
+ * CompleteBookSheet: Comprehensive completion logging flow.
+ * Displays:
+ * 1. Remaining portion badge (+30% / +68 pages).
+ * 2. Time taken for remaining portion (pace suggestion chip ~1h 45m ★ + quick chips + Hours/Minutes steppers).
+ * 3. Completed on date (Today, Yesterday, Pick Date opening SelectSessionDateSheet calendar).
+ * 4. Star rating (1..5 ★).
+ * 5. Commit button writing atomic log into BookStore, TraceLedger, and HabitMasterStore.
+ */
+@Composable
+private fun CompleteBookSheet(
+    book: BookItem,
+    sessions: List<ReadingSessionLog>,
+    onDismiss: () -> Unit,
+    onComplete: (durationMinutes: Int, completionEpochMillis: Long, rating: Int) -> Unit
+) {
+    val context = LocalContext.current
+    val remainingPages = (book.totalPages - book.currentPage).coerceAtLeast(0)
+    val remainingPct = if (book.totalPages > 0) {
+        (100 - (book.currentPage * 100 / book.totalPages)).coerceIn(0, 100)
+    } else {
+        0
+    }
+
+    // Pace calculation
+    val totalPriorMins = remember(sessions) { sessions.sumOf { it.durationMinutes } }
+    val paceSuggestedMinutes = remember(book.currentPage, remainingPages, totalPriorMins) {
+        if (book.currentPage > 0 && totalPriorMins > 0 && remainingPages > 0) {
+            ((totalPriorMins.toDouble() / book.currentPage) * remainingPages).roundToInt().coerceAtLeast(1)
+        } else {
+            60
+        }
+    }
+
+    var hours by remember { mutableIntStateOf(paceSuggestedMinutes / 60) }
+    var minutes by remember { mutableIntStateOf(paceSuggestedMinutes % 60) }
+    var completedEpochMillis by remember { mutableStateOf(System.currentTimeMillis()) }
+    var selectedRating by remember { mutableIntStateOf(if (book.rating in 1..5) book.rating else 0) }
+    var showCalendarPicker by remember { mutableStateOf(false) }
+
+    fun formatDuration(mins: Int): String {
+        val h = mins / 60
+        val m = mins % 60
+        return when {
+            h > 0 && m > 0 -> "${h}h ${m}m"
+            h > 0 -> "${h}h"
+            else -> "${m}m"
+        }
+    }
+
+    NdotSheet(onDismiss = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp)
+        ) {
+            // Header: COMPLETE BOOK + [✕]
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BasicText(
+                    text = "COMPLETE BOOK",
+                    style = TextStyle(color = Ink.AMBER, fontSize = 12.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold)
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { onDismiss() }
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    BasicText("✕", style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 14.sp, fontFamily = Fonts.mono))
+                }
+            }
+
+            Spacer(Modifier.height(4.dp))
+            BasicText(
+                text = "${book.title} · ${book.author}",
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = TextStyle(color = Ink.TEXT_WARM, fontSize = 13.sp, fontFamily = Fonts.mono)
+            )
+
+            Spacer(Modifier.height(14.dp))
+
+            // REMAINING PORTION TO COMPLETE BOX
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Ink.SURFACE_2)
+                    .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(10.dp))
+                    .padding(12.dp)
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    BasicText(
+                        text = "REMAINING PORTION TO COMPLETE",
+                        style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 10.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold)
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    val portionText = if (book.trackMode == BookTrackMode.PERCENTAGE) {
+                        val extra = if (book.totalPages != 100) " · ≈ +$remainingPages PGS" else ""
+                        "+$remainingPct% (${100 - remainingPct}% → 100%)$extra"
+                    } else {
+                        "+$remainingPages PAGES (${book.currentPage} → ${book.totalPages} PGS) · ($remainingPct%)"
+                    }
+                    BasicText(
+                        text = portionText,
+                        style = TextStyle(color = Ink.BRASS, fontSize = 12.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold)
+                    )
+                }
+            }
+
+            // TIME TAKEN FOR REMAINING PORTION (shown if remainingPages > 0)
+            if (remainingPages > 0) {
+                Spacer(Modifier.height(14.dp))
+                val timeHeader = if (book.trackMode == BookTrackMode.PERCENTAGE) {
+                    "TIME TAKEN FOR REMAINING $remainingPct%"
+                } else {
+                    "TIME TAKEN FOR REMAINING +$remainingPages PGS"
+                }
+                BasicText(
+                    text = timeHeader,
+                    style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 10.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold)
+                )
+
+                Spacer(Modifier.height(8.dp))
+
+                // Quick Chips: [ 30m ] [ 1h ] [ 1h 30m ] [ 2h ] [ 3h ] [ ~Pace ★ ]
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    // Estimated pace chip
+                    val paceLabel = "~${formatDuration(paceSuggestedMinutes)} ★"
+                    val isPaceSel = (hours * 60 + minutes) == paceSuggestedMinutes
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (isPaceSel) Ink.BRASS else Ink.SURFACE_3)
+                            .border(1.dp, if (isPaceSel) Ink.BRASS else Ink.HAIRLINE_V4, RoundedCornerShape(8.dp))
+                            .clickable {
+                                hours = paceSuggestedMinutes / 60
+                                minutes = paceSuggestedMinutes % 60
+                                Feedback.tick(context)
+                            }
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        BasicText(
+                            text = paceLabel,
+                            style = TextStyle(
+                                color = if (isPaceSel) Ink.GROUND else Ink.BRASS,
+                                fontSize = 11.sp,
+                                fontFamily = Fonts.mono,
+                                fontWeight = FontWeight.Bold
+                            )
+                        )
+                    }
+
+                    listOf(
+                        15 to "15m",
+                        30 to "30m",
+                        45 to "45m",
+                        60 to "1h",
+                        90 to "1h 30m",
+                        120 to "2h",
+                        180 to "3h",
+                        240 to "4h"
+                    ).forEach { (m, lbl) ->
+                        val isSel = (hours * 60 + minutes) == m
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(if (isSel) Ink.BRASS else Ink.SURFACE_3)
+                                .border(1.dp, if (isSel) Ink.BRASS else Ink.HAIRLINE_V4, RoundedCornerShape(8.dp))
+                                .clickable {
+                                    hours = m / 60
+                                    minutes = m % 60
+                                    Feedback.tick(context)
+                                }
+                                .padding(horizontal = 9.dp, vertical = 6.dp)
+                        ) {
+                            BasicText(
+                                text = lbl,
+                                style = TextStyle(
+                                    color = if (isSel) Ink.GROUND else Ink.TEXT_WARM,
+                                    fontSize = 11.sp,
+                                    fontFamily = Fonts.mono,
+                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal
+                                )
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                // Steppers Row: HOURS [ - ] 02 [ + ] | MINUTES [ - ] 00 [ + ]
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    // HOURS STEPPER
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Ink.SURFACE_2)
+                            .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            BasicText("HOURS", style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 9.sp, fontFamily = Fonts.mono))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(Ink.SURFACE_3)
+                                        .clickable {
+                                            if (hours > 0) {
+                                                hours--
+                                                Feedback.tick(context)
+                                            }
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    BasicText("-", style = TextStyle(color = Ink.TEXT_WARM, fontSize = 12.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold))
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                BasicText(
+                                    text = String.format("%02d", hours),
+                                    style = TextStyle(color = Ink.TEXT_WARM, fontSize = 13.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(Ink.SURFACE_3)
+                                        .clickable {
+                                            if (hours < 99) {
+                                                hours++
+                                                Feedback.tick(context)
+                                            }
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    BasicText("+", style = TextStyle(color = Ink.TEXT_WARM, fontSize = 12.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold))
+                                }
+                            }
+                        }
+                    }
+
+                    // MINUTES STEPPER
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Ink.SURFACE_2)
+                            .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(10.dp))
+                            .padding(horizontal = 8.dp, vertical = 6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            BasicText("MINUTES", style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 9.sp, fontFamily = Fonts.mono))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(Ink.SURFACE_3)
+                                        .clickable {
+                                            minutes = (minutes - 5).coerceIn(0, 59)
+                                            Feedback.tick(context)
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    BasicText("-", style = TextStyle(color = Ink.TEXT_WARM, fontSize = 12.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold))
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                BasicText(
+                                    text = String.format("%02d", minutes),
+                                    style = TextStyle(color = Ink.TEXT_WARM, fontSize = 13.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(Ink.SURFACE_3)
+                                        .clickable {
+                                            minutes = (minutes + 5).coerceIn(0, 59)
+                                            Feedback.tick(context)
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    BasicText("+", style = TextStyle(color = Ink.TEXT_WARM, fontSize = 12.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            // COMPLETED ON DATE
+            BasicText(
+                text = "COMPLETED ON DATE",
+                style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 10.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold)
+            )
+            Spacer(Modifier.height(8.dp))
+
+            val now = System.currentTimeMillis()
+            val dayMs = 86_400_000L
+            val dateLabel = formatDateChip(completedEpochMillis).replace(" ▾", "")
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                // Today
+                val isToday = (now - completedEpochMillis) < dayMs / 2
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (isToday) Ink.BRASS else Ink.SURFACE_3)
+                        .border(1.dp, if (isToday) Ink.BRASS else Ink.HAIRLINE_V4, RoundedCornerShape(8.dp))
+                        .clickable {
+                            completedEpochMillis = now
+                            Feedback.tick(context)
+                        }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    BasicText(
+                        "Today",
+                        style = TextStyle(
+                            color = if (isToday) Ink.GROUND else Ink.TEXT_WARM,
+                            fontSize = 11.sp,
+                            fontFamily = Fonts.mono,
+                            fontWeight = if (isToday) FontWeight.Bold else FontWeight.Normal
+                        )
+                    )
+                }
+
+                // Yesterday
+                val isYesterday = !isToday && (now - completedEpochMillis) in (dayMs / 2)..(dayMs * 3 / 2)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (isYesterday) Ink.BRASS else Ink.SURFACE_3)
+                        .border(1.dp, if (isYesterday) Ink.BRASS else Ink.HAIRLINE_V4, RoundedCornerShape(8.dp))
+                        .clickable {
+                            completedEpochMillis = now - dayMs
+                            Feedback.tick(context)
+                        }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    BasicText(
+                        "Yesterday",
+                        style = TextStyle(
+                            color = if (isYesterday) Ink.GROUND else Ink.TEXT_WARM,
+                            fontSize = 11.sp,
+                            fontFamily = Fonts.mono,
+                            fontWeight = if (isYesterday) FontWeight.Bold else FontWeight.Normal
+                        )
+                    )
+                }
+
+                // Pick Date button
+                val isPickSel = !isToday && !isYesterday
+                Box(
+                    modifier = Modifier
+                        .weight(1.3f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (isPickSel) Ink.BRASS else Ink.SURFACE_3)
+                        .border(1.dp, if (isPickSel) Ink.BRASS else Ink.HAIRLINE_V4, RoundedCornerShape(8.dp))
+                        .clickable {
+                            showCalendarPicker = true
+                            Feedback.tick(context)
+                        }
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val pickText = if (isPickSel) dateLabel else "📅 Pick Date"
+                    BasicText(
+                        pickText,
+                        style = TextStyle(
+                            color = if (isPickSel) Ink.GROUND else Ink.TEXT_WARM,
+                            fontSize = 11.sp,
+                            fontFamily = Fonts.mono,
+                            fontWeight = if (isPickSel) FontWeight.Bold else FontWeight.Normal
+                        )
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            // YOUR RATING (1..5 Stars)
+            BasicText(
+                text = "YOUR RATING",
+                style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 10.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold)
+            )
+            Spacer(Modifier.height(8.dp))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Ink.SURFACE_2)
+                    .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(10.dp))
+                    .padding(vertical = 10.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                for (s in 1..5) {
+                    val isFilled = s <= selectedRating
+                    Box(
+                        modifier = Modifier
+                            .clickable {
+                                selectedRating = s
+                                Feedback.tick(context)
+                            }
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        TactileBrassStarIcon(
+                            isFilled = isFilled,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+                BasicText(
+                    text = "($selectedRating / 5)",
+                    style = TextStyle(color = Ink.TEXT_WARM, fontSize = 12.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold)
+                )
+            }
+
+            Spacer(Modifier.height(18.dp))
+
+            // Action Row: [ CANCEL ] and [ COMPLETE & SAVE BOOK ]
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Ink.SURFACE_3)
+                        .clickable { onDismiss() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    BasicText("CANCEL", style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 12.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold))
+                }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1.8f)
+                        .height(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Ink.BRASS)
+                        .clickable {
+                            val finalDuration = if (remainingPages > 0) (hours * 60 + minutes) else 0
+                            onComplete(finalDuration, completedEpochMillis, selectedRating)
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    BasicText(
+                        "COMPLETE & SAVE BOOK",
+                        style = TextStyle(color = Ink.GROUND, fontSize = 12.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold)
+                    )
+                }
+            }
+        }
+    }
+
+    if (showCalendarPicker) {
+        SelectSessionDateSheet(
+            currentEpochMillis = completedEpochMillis,
+            onDismiss = { showCalendarPicker = false },
+            onSelectDate = { epoch ->
+                completedEpochMillis = epoch
+                showCalendarPicker = false
+            }
+        )
+    }
+}
+
+
+@Composable
+private fun BookcasePlaqueEditSheet(
+    currentText: String,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit
+) {
+    var text by remember { mutableStateOf(currentText) }
+
+    NdotSheet(onDismiss = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BasicText(
+                    text = "ENGRAVED BRASS PLAQUE",
+                    style = TextStyle(color = Ink.BRASS, fontSize = 12.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold)
+                )
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(Ink.SURFACE_3)
+                        .clickable { onDismiss() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    BasicText("×", style = TextStyle(color = Ink.TEXT_WARM, fontSize = 18.sp))
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            BasicText(
+                text = "Enter the inscription engraved into the antique brass nameplate on the bottom ledge (max 18 characters):",
+                style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 12.sp, fontFamily = Fonts.sans)
+            )
+
+            Spacer(Modifier.height(14.dp))
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Ink.SURFACE_3)
+                    .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 14.dp, vertical = 12.dp)
+            ) {
+                BasicTextField(
+                    value = text,
+                    onValueChange = { if (it.length <= 18) text = it.uppercase() },
+                    singleLine = true,
+                    textStyle = TextStyle(
+                        color = Ink.BRASS,
+                        fontSize = 16.sp,
+                        fontFamily = Fonts.mono,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 2.sp
+                    ),
+                    cursorBrush = SolidColor(Ink.BRASS),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            Spacer(Modifier.height(18.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Ink.SURFACE_2)
+                        .clickable { onDismiss() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    BasicText("CANCEL", style = TextStyle(color = Ink.TEXT_WARM, fontSize = 12.sp, fontFamily = Fonts.mono))
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(44.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Ink.BRASS)
+                        .clickable { onSave(text.trim()) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    BasicText("SAVE PLAQUE", style = TextStyle(color = Ink.GROUND, fontSize = 12.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold))
+                }
+            }
+        }
+    }
+}

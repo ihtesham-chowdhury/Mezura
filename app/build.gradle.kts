@@ -25,10 +25,12 @@ android {
 
     defaultConfig {
         applicationId = "com.instrument.mezura"
+        buildConfigField("boolean", "IS_PAGE_TRACE", "false")
+        buildConfigField("String", "READING_APP_NAME", "\"Mezura\"")
         minSdk = 26
         targetSdk = 36
-        versionCode = 12
-        versionName = "1.0.11"
+        versionCode = 25
+        versionName = "1.0.24"
     }
 
     signingConfigs {
@@ -59,6 +61,7 @@ android {
         // View binding for the widget configuration screens, Compose for the instruments.
         viewBinding = true
         compose = true
+        buildConfig = true
     }
 }
 

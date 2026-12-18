@@ -5,6 +5,7 @@ import android.graphics.*
 import android.text.TextPaint
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -80,181 +81,46 @@ object GrandLibraryPayloadCalculator {
         sessions: List<ReadingSessionLog>,
         range: FolioStatsRange
     ): GrandLibraryStatsPayload {
-        val now = System.currentTimeMillis()
-        val rangeDays = when (range) {
-            FolioStatsRange.DAYS_7 -> 7L
-            FolioStatsRange.DAYS_30 -> 30L
-            FolioStatsRange.YEAR -> 365L
-            FolioStatsRange.ALL -> Long.MAX_VALUE
+        val today = java.time.LocalDate.now()
+        val currentYear = today.year
+        val startDay = when (range) {
+            FolioStatsRange.DAYS_7 -> today.minusDays(6)
+            FolioStatsRange.DAYS_30 -> today.minusDays(29)
+            FolioStatsRange.YEAR -> today.withDayOfYear(1)
+            FolioStatsRange.ALL -> java.time.LocalDate.MIN
         }
-        val cutoff = if (rangeDays == Long.MAX_VALUE) 0L else now - (rangeDays * 86_400_000L)
-        val filtered = sessions.filter { it.timestampMillis >= cutoff }
-
-        val timedPages = filtered.sumOf { it.pagesRead }
-        val timedMinutes = filtered.sumOf { it.durationMinutes }
-
-        var untimedPagesInWindow = 0
-        var untimedMinutesInWindow = 0
-
-        val cal = java.util.Calendar.getInstance()
-        val currentYear = cal.get(java.util.Calendar.YEAR)
-        val monthlyCompletions = IntArray(12)
-        val monthlyPages = IntArray(12)
-
-        sessions.forEach { s ->
-            cal.timeInMillis = s.timestampMillis
-            if (cal.get(java.util.Calendar.YEAR) == currentYear) {
-                val m = cal.get(java.util.Calendar.MONTH)
-                if (m in 0..11) {
-                    monthlyPages[m] += s.pagesRead
-                }
-            }
-        }
-
-        var completedBooksInWindow = 0
-
-        books.forEach { b ->
-            val isCompleted = b.status == BookStatus.COMPLETED || (b.totalPages > 0 && b.currentPage >= b.totalPages)
-            val finishTime = b.finishedEpochMillis ?: b.startedEpochMillis
-
-            // Count monthly completions for completed books in the current year
-            if (isCompleted) {
-                cal.timeInMillis = finishTime
-                if (cal.get(java.util.Calendar.YEAR) == currentYear) {
-                    val m = cal.get(java.util.Calendar.MONTH)
-                    if (m in 0..11) monthlyCompletions[m]++
-                }
-            }
-
-            // Count completed books within active range cutoff
-            if (isCompleted && finishTime >= cutoff) {
-                completedBooksInWindow++
-            }
-
-            // Untimed pages calculation
-            val totalBookPages = if (isCompleted) b.totalPages else b.currentPage
-            val loggedBookPages = sessions.filter { it.bookId == b.id }.sumOf { it.pagesRead }
-            val untimedPagesForBook = (totalBookPages - loggedBookPages).coerceAtLeast(0)
-
-            if (untimedPagesForBook > 0) {
-                val spanDays = getInclusiveDaySpan(b.startedEpochMillis, finishTime)
-                val bookActiveInWindow = when (range) {
-                    FolioStatsRange.ALL -> true
-                    FolioStatsRange.YEAR -> finishTime >= cutoff || b.startedEpochMillis >= cutoff
-                    FolioStatsRange.DAYS_30, FolioStatsRange.DAYS_7 -> finishTime >= cutoff
-                }
-
-                if (bookActiveInWindow) {
-                    if (range == FolioStatsRange.ALL || range == FolioStatsRange.YEAR) {
-                        untimedPagesInWindow += untimedPagesForBook
-                        val estMins = (untimedPagesForBook / 40.0 * 60.0).roundToInt()
-                        untimedMinutesInWindow += estMins
-                    } else {
-                        val windowDays = min(spanDays.toLong(), rangeDays).toInt()
-                        val propPages = ((untimedPagesForBook.toFloat() / spanDays) * windowDays).roundToInt().coerceAtLeast(1)
-                        untimedPagesInWindow += propPages
-                        val estMins = (propPages / 40.0 * 60.0).roundToInt()
-                        untimedMinutesInWindow += estMins
-                    }
-                }
-
-                // If book started/finished in current year, distribute untimed pages to monthlyPages
-                cal.timeInMillis = finishTime
-                if (cal.get(java.util.Calendar.YEAR) == currentYear) {
-                    val m = cal.get(java.util.Calendar.MONTH)
-                    if (m in 0..11) {
-                        monthlyPages[m] += untimedPagesForBook
-                    }
-                }
-            }
-        }
-
-        val totalPagesRead = timedPages + untimedPagesInWindow
-        val totalMinutes = timedMinutes + untimedMinutesInWindow
-        val totalHours = totalMinutes / 60.0
-        val pace = if (totalHours > 0) (totalPagesRead / totalHours).roundToInt() else (if (totalPagesRead > 0) 40 else 0)
-
-        val dayBuckets = IntArray(30)
-        sessions.forEach { s ->
-            val diffDays = ((now - s.timestampMillis) / 86_400_000L).toInt()
-            if (diffDays in 0..29) {
-                dayBuckets[29 - diffDays] += s.pagesRead
-            }
-        }
-        if (dayBuckets.all { it == 0 } && totalPagesRead > 0) {
-            val countDays = min(30L, rangeDays).toInt().coerceIn(1, 30)
-            val dailyAvg = (totalPagesRead.toFloat() / countDays).roundToInt().coerceAtLeast(1)
-            for (d in (30 - countDays) until 30) {
-                dayBuckets[d] = dailyAvg
-            }
-        }
-        val velocity = dayBuckets.toList()
-
-        val activeDays = BooleanArray(52 * 7)
-        sessions.forEach { s ->
-            val diffDays = ((now - s.timestampMillis) / 86_400_000L).toInt()
-            val dotIdx = (52 * 7 - 1) - diffDays
-            if (dotIdx in activeDays.indices && s.pagesRead > 0) {
-                activeDays[dotIdx] = true
-            }
-        }
-        books.forEach { b ->
-            val fTime = b.finishedEpochMillis ?: b.startedEpochMillis
-            val spanDays = getInclusiveDaySpan(b.startedEpochMillis, fTime)
-            val finishDiff = ((now - fTime) / 86_400_000L).toInt()
-            for (offset in 0 until spanDays.coerceAtMost(52 * 7)) {
-                val dotIdx = (52 * 7 - 1) - (finishDiff + offset)
-                if (dotIdx in activeDays.indices) {
-                    activeDays[dotIdx] = true
-                }
-            }
-        }
-
-        val genreCounts = mutableMapOf<String, Int>()
-        val genrePages = mutableMapOf<String, Int>()
-        books.forEach { b ->
-            val g = b.categories.firstOrNull()?.ifBlank { "General" } ?: "General"
-            genreCounts[g] = (genreCounts[g] ?: 0) + 1
-            val p = if (b.status == BookStatus.COMPLETED) b.totalPages else b.currentPage
-            genrePages[g] = (genrePages[g] ?: 0) + p
-        }
-        val totalGenrePages = genrePages.values.sum().coerceAtLeast(1)
-        val topGenres = genrePages.entries.sortedByDescending { it.value }.map { (genre, p) ->
-            GenreDistributionItem(
-                genreName = genre,
-                percentage = ((p.toFloat() / totalGenrePages) * 100f).roundToInt(),
-                booksCount = genreCounts[genre] ?: 0,
-                pagesCount = p
-            )
-        }.toMutableList()
-
-        val defaults = listOf(
-            GenreDistributionItem("Literature", 42, 3, 410),
-            GenreDistributionItem("General", 30, 2, 290),
-            GenreDistributionItem("Memoir", 18, 1, 175),
-            GenreDistributionItem("History", 10, 1, 95)
-        )
-        if (topGenres.isEmpty()) {
-            topGenres.addAll(defaults)
-        }
-
-        val realOrDefPages = if (totalPagesRead > 0) totalPagesRead else 70
-        val realOrDefMins = if (totalMinutes > 0) totalMinutes else 168
-        val realOrDefPace = if (pace > 0) pace else 25
-        val realOrDefBooks = if (completedBooksInWindow > 0) completedBooksInWindow else (if (range == FolioStatsRange.ALL && books.any { it.status == BookStatus.COMPLETED }) books.count { it.status == BookStatus.COMPLETED } else 0)
-
+        fun day(ms: Long) = java.time.Instant.ofEpochMilli(ms).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+        val bookMap = books.associateBy { it.id }
+        val live = sessions.filter { it.bookId in bookMap && !day(it.timestampMillis).isBefore(startDay) && !day(it.timestampMillis).isAfter(today) }
+        val pages = live.sumOf { it.pagesRead }
+        val seconds = live.sumOf { it.durationSeconds.coerceAtLeast(0) }
+        val paired = live.filter { it.durationSeconds > 0 && it.pagesRead > 0 }
+        val pairedSeconds = paired.sumOf { it.durationSeconds }
+        val pace = if (pairedSeconds > 0) (paired.sumOf { it.pagesRead } * 3600.0 / pairedSeconds).roundToInt() else 0
+        val completed = books.filter { it.isCompletedBook && it.finishedEpochMillis != null }
+        val completions = completed.filter { val d = day(it.finishedEpochMillis!!); !d.isBefore(startDay) && !d.isAfter(today) }
+        val monthly = IntArray(12)
+        val monthlyDone = IntArray(12)
+        sessions.filter { it.bookId in bookMap && day(it.timestampMillis).year == currentYear }.forEach { monthly[day(it.timestampMillis).monthValue - 1] += it.pagesRead }
+        completed.filter { day(it.finishedEpochMillis!!).year == currentYear }.forEach { monthlyDone[day(it.finishedEpochMillis!!).monthValue - 1]++ }
+        val byDay = live.groupBy { day(it.timestampMillis) }
+        val velocity = (29 downTo 0).map { offset -> byDay[today.minusDays(offset.toLong())].orEmpty().sumOf { it.pagesRead } }
+        val allDays = sessions.filter { it.bookId in bookMap && (it.pagesRead > 0 || it.durationSeconds > 0) }.map { day(it.timestampMillis) }.toSet()
+        val cadence = (363 downTo 0).map { today.minusDays(it.toLong()) in allDays }
+        val genreGroups = live.groupBy { bookMap[it.bookId]?.categories?.firstOrNull()?.ifBlank { "General" } ?: "General" }
+        val genres = genreGroups.map { (name, rows) ->
+            val count = rows.sumOf { it.pagesRead }
+            GenreDistributionItem(genreName = name, percentage = if (pages > 0) (count * 100.0 / pages).roundToInt() else 0,
+                booksCount = rows.map { it.bookId }.distinct().size, pagesCount = count)
+        }.sortedByDescending { it.pagesCount }
         return GrandLibraryStatsPayload(
-            pagesRead = realOrDefPages,
-            readingMinutesTotal = realOrDefMins,
-            averagePacePagesPerHour = realOrDefPace,
-            booksCompleted = realOrDefBooks,
-            velocityLast30Days = velocity,
-            monthlyBookCompletions = monthlyCompletions.toList(),
-            monthlyPagesRead = monthlyPages.toList(),
-            currentYear = currentYear,
-            cadenceMatrix = if (activeDays.none { it }) List(52 * 7) { idx -> (idx * 7 + 3) % 5 != 0 } else activeDays.toList(),
-            genres = topGenres
+            pagesRead = pages, readingMinutesTotal = (seconds / 60).toInt(),
+            averagePacePagesPerHour = pace, booksCompleted = completions.size,
+            velocityLast30Days = velocity, monthlyBookCompletions = monthlyDone.toList(),
+            monthlyPagesRead = monthly.toList(), currentYear = currentYear,
+            cadenceMatrix = cadence, genres = genres
         )
+
     }
 }
 
@@ -1007,7 +873,7 @@ fun GrandLibraryFolioStatsScreen(
     // 1. Vernier Range Slider State & Continuous 1:1 Tracking with Spring Snap (F5, F6)
     val rangeIndex = remember { Animatable(selectedRange.ordinal.toFloat()) }
     var lastDetent by remember { mutableIntStateOf(selectedRange.ordinal) }
-    val velocityTracker = remember { androidx.compose.ui.input.pointer.util.VelocityTracker() }
+    var draggedIndex by remember { mutableStateOf<Float?>(null) }
 
     LaunchedEffect(selectedRange) {
         if (rangeIndex.targetValue.roundToInt() != selectedRange.ordinal) {
@@ -1078,15 +944,18 @@ fun GrandLibraryFolioStatsScreen(
             .verticalScroll(scrollState)
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-            val canvasH = maxWidth * ((1320f * GrandLibraryPlateLoader.PAGE_EXTENSION_FACTOR) / 696f)
+            val canvasH = (maxWidth - 20.dp) * ((1320f * GrandLibraryPlateLoader.PAGE_EXTENSION_FACTOR) / 696f)
             // 3D Raised Archival Parchment Sheet (Fix 4)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 4.dp)
-                    .shadow(10.dp, RoundedCornerShape(18.dp))
+                    .padding(horizontal = 6.dp, vertical = 6.dp)
+                    .shadow(10.dp, RoundedCornerShape(22.dp))
+                    .clip(RoundedCornerShape(22.dp))
+                    .border(1.dp, ComposeColor(0xFFB49460), RoundedCornerShape(22.dp))
+                    .background(ComposeColor(0xFF362919))
+                    .padding(4.dp)
                     .clip(RoundedCornerShape(18.dp))
-                    .border(1.2.dp, ComposeColor(0xFF8C6E3A), RoundedCornerShape(18.dp))
             ) {
                 Canvas(
                     modifier = Modifier
@@ -1186,15 +1055,14 @@ fun GrandLibraryFolioStatsScreen(
                                     val refH = size.height / GrandLibraryPlateLoader.PAGE_EXTENSION_FACTOR
                                     val ny = pos.y / refH
                                     if (ny in 0.020f..0.130f) {
-                                        velocityTracker.resetTracking()
+                                        draggedIndex = rangeIndex.value
                                         scope.launch { rangeIndex.stop() }
                                     }
                                 },
                                 onDragEnd = {
-                                    val stepW = (0.540f - 0.145f) * size.width / 3f
-                                    val velocityPx = velocityTracker.calculateVelocity().x
-                                    val indexVelocity = velocityPx / stepW
-                                    val target = rangeIndex.value.roundToInt().coerceIn(0, 3)
+                                    val released = draggedIndex ?: return@detectHorizontalDragGestures
+                                    val target = released.roundToInt().coerceIn(0, 3)
+                                    draggedIndex = null
                                     if (target != lastDetent) {
                                         lastDetent = target
                                         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -1202,23 +1070,25 @@ fun GrandLibraryFolioStatsScreen(
                                     }
                                     onRangeSelected(FolioStatsRange.entries[target])
                                     scope.launch {
+                                        rangeIndex.snapTo(released)
                                         rangeIndex.animateTo(
                                             targetValue = target.toFloat(),
                                             animationSpec = spring(
                                                 dampingRatio = 0.85f,
                                                 stiffness = 380f,
                                                 visibilityThreshold = 0.001f
-                                            ),
-                                            initialVelocity = indexVelocity
+                                            )
                                         )
                                     }
                                     scrubbedDayIndex = null
                                 },
                                 onDragCancel = {
-                                    val target = rangeIndex.value.roundToInt().coerceIn(0, 3)
+                                    val released = draggedIndex ?: return@detectHorizontalDragGestures
+                                    draggedIndex = null
                                     scope.launch {
+                                        rangeIndex.snapTo(released)
                                         rangeIndex.animateTo(
-                                            targetValue = target.toFloat(),
+                                            targetValue = selectedRange.ordinal.toFloat(),
                                             animationSpec = spring(dampingRatio = 0.85f, stiffness = 380f)
                                         )
                                     }
@@ -1230,13 +1100,12 @@ fun GrandLibraryFolioStatsScreen(
                                     val ny = change.position.y / refH
                                     when {
                                         // Dragging Top Brass Vernier (1:1 continuous mapping in pixel space, F6)
-                                        ny in 0.020f..0.130f -> {
+                                        draggedIndex != null -> {
                                             change.consume()
-                                            velocityTracker.addPosition(change.uptimeMillis, change.position)
-                                            val stepW = (0.540f - 0.145f) * size.width / 3f
+                                            val stepW = (0.865f - 0.686f) * size.width / 3f
                                             val deltaIndex = dragAmount / stepW
-                                            val nextVal = (rangeIndex.value + deltaIndex).coerceIn(0f, 3f)
-                                            scope.launch { rangeIndex.snapTo(nextVal) }
+                                            val nextVal = ((draggedIndex ?: rangeIndex.value) + deltaIndex).coerceIn(0f, 3f)
+                                            draggedIndex = nextVal
                                             val rounded = nextVal.roundToInt().coerceIn(0, 3)
                                             if (rounded != lastDetent) {
                                                 lastDetent = rounded
@@ -1309,7 +1178,7 @@ fun GrandLibraryFolioStatsScreen(
                                 bundle = bundle,
                                 payload = payload,
                                 selectedRange = selectedRange,
-                                rangeIndexFloat = rangeIndex.value,
+                                rangeIndexFloat = draggedIndex ?: rangeIndex.value,
                                 animPages = animPages,
                                 animMinutes = animMinutes,
                                 animPace = animPace,
@@ -1330,7 +1199,7 @@ fun GrandLibraryFolioStatsScreen(
                 }
             }
         }
-        Spacer(Modifier.height(96.dp))
+        rocks.ndot.widgets.kit.NavSpacer()
     }
 }
 

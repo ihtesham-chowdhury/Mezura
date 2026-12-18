@@ -39,7 +39,7 @@ class TimerService : Service() {
         /** Starts or stops the service to match whether anything is counting. */
         fun syncToState(context: Context) {
             val intent = Intent(context, TimerService::class.java)
-            val needed = TimerEngine.isRunning(context) ||
+            val needed = rocks.ndot.widgets.instruments.folio.BookStore.readingRunning(context) || TimerEngine.isRunning(context) ||
                 StopwatchEngine.isRunning(context) ||
                 HourglassEngine.isRunning(context)
             if (needed) {
@@ -63,7 +63,7 @@ class TimerService : Service() {
             val timerRunning = TimerEngine.isRunning(ctx)
             val watchRunning = StopwatchEngine.isRunning(ctx)
             val glassRunning = HourglassEngine.isRunning(ctx)
-            if (!timerRunning && !watchRunning && !glassRunning) {
+            if (!timerRunning && !watchRunning && !glassRunning && !rocks.ndot.widgets.instruments.folio.BookStore.readingRunning(ctx)) {
                 stopSelf()
                 return
             }
@@ -130,6 +130,10 @@ class TimerService : Service() {
 
     private fun buildNotification(): android.app.Notification {
         val (title, millis, tool) = when {
+            rocks.ndot.widgets.instruments.folio.BookStore.readingRunning(this) -> Triple(
+                "Reading session", rocks.ndot.widgets.instruments.folio.BookStore.readingAccumulated(this) +
+                    (System.currentTimeMillis() - rocks.ndot.widgets.instruments.folio.BookStore.getActiveReadingStartTime(this)).coerceAtLeast(0L), "pomodoro"
+            )
             TimerEngine.isRunning(this) -> Triple(
                 getString(if (TimerEngine.phase(this) == TimerEngine.Phase.BREAK) R.string.timer_break else R.string.timer_focus),
                 TimerEngine.remainingMs(this), "pomodoro"

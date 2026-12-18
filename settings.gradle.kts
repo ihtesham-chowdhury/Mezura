@@ -18,3 +18,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "Ndot Widgets"
 include(":app")
+

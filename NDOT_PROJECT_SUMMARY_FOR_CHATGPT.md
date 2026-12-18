@@ -469,7 +469,7 @@ When proposing or implementing next steps for Mezura, adhere strictly to these a
    - Copy artifacts to `Downloads/` and `Downloads/Mezura/Project Files/`.
    - Update SHA-256 and byte size tables in `README.md`, `MEZURA_MASTER_SPEC_AND_ARCHITECTURE.md`, and this project summary.
 4. **Zero Personal Credentials:**
-   - Never write personal paths (`C:\Users\LocalUser\...`) or credentials into commit messages or code.
+   - Never write personal paths (`local-user-path`) or credentials into commit messages or code.
 
 ### Open Upgrade Proposals for Future LLMs
 

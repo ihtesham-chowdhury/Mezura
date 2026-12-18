@@ -854,19 +854,8 @@ object HabitMasterStore {
 
     fun getAutoSourceQuantity(context: Context, autoSource: AutoSource, epochDay: Long): Double {
         return when (autoSource) {
-            AutoSource.FOLIO_PAGES -> {
-                // Read from BookStore session logs for epochDay
-                val sessions = rocks.ndot.widgets.instruments.folio.BookStore.loadSessions(context)
-                val dayStartMillis = epochDay * 86400000L
-                val dayEndMillis = dayStartMillis + 86400000L
-                sessions.filter { it.timestampMillis in dayStartMillis until dayEndMillis }.sumOf { it.pagesRead }.toDouble()
-            }
-            AutoSource.FOLIO_MINUTES -> {
-                val sessions = rocks.ndot.widgets.instruments.folio.BookStore.loadSessions(context)
-                val dayStartMillis = epochDay * 86400000L
-                val dayEndMillis = dayStartMillis + 86400000L
-                sessions.filter { it.timestampMillis in dayStartMillis until dayEndMillis }.sumOf { it.durationSeconds } / 60.0
-            }
+            AutoSource.FOLIO_PAGES, AutoSource.FOLIO_MINUTES, AutoSource.FOLIO_BOOKS_COMPLETED ->
+                AutoQuantityProvider.getQuantity(context, autoSource, epochDay)
             else -> 0.0
         }
     }
@@ -1024,18 +1013,12 @@ object AutoQuantityProvider {
 
         return when (source) {
             AutoSource.NONE -> 0.0
-            AutoSource.FOLIO_PAGES -> {
-                val sessions = rocks.ndot.widgets.instruments.folio.BookStore.loadSessions(context)
-                sessions.filter { it.timestampMillis in dayStart until dayEnd }.sumOf { it.pagesRead }.toDouble()
-            }
-            AutoSource.FOLIO_MINUTES -> {
-                val sessions = rocks.ndot.widgets.instruments.folio.BookStore.loadSessions(context)
-                sessions.filter { it.timestampMillis in dayStart until dayEnd }.sumOf { it.durationMinutes }.toDouble()
-            }
-            AutoSource.FOLIO_BOOKS_COMPLETED -> {
-                val books = rocks.ndot.widgets.instruments.folio.BookStore.loadAll(context)
-                books.count { it.finishedEpochMillis != null && (it.finishedEpochMillis / 86_400_000L) == epochDay }.toDouble()
-            }
+            AutoSource.FOLIO_PAGES -> rocks.ndot.widgets.instruments.folio.BookStore.loadSessions(context)
+                .filter { rocks.ndot.widgets.instruments.folio.readingDay(it.timestampMillis) == epochDay }.sumOf { it.pagesRead }.toDouble()
+            AutoSource.FOLIO_MINUTES -> rocks.ndot.widgets.instruments.folio.BookStore.loadSessions(context)
+                .filter { rocks.ndot.widgets.instruments.folio.readingDay(it.timestampMillis) == epochDay }.sumOf { it.durationSeconds } / 60.0
+            AutoSource.FOLIO_BOOKS_COMPLETED -> rocks.ndot.widgets.instruments.folio.BookStore.loadAll(context)
+                .count { it.isCompletedBook && it.finishedEpochMillis?.let { stamp -> rocks.ndot.widgets.instruments.folio.readingDay(stamp) == epochDay } == true }.toDouble()
             AutoSource.FOCUS_MINUTES -> {
                 val events = rocks.ndot.widgets.instruments.trace.TraceLedger.getDayEvents(context, epochDay)
                 val focusSec = events.filter { it.activityType == rocks.ndot.widgets.instruments.trace.ActivityType.FOCUS }

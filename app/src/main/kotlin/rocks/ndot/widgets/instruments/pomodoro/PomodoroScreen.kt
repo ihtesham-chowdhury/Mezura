@@ -94,26 +94,73 @@ private val BREAK_PRESETS = listOf(5, 10, 15, 30)
  * it there too.
  */
 @Composable
-fun PomodoroScreen() {
+fun PomodoroScreen(
+    onFinishBookFocusSession: ((bookId: String, capturedMinutes: Int, startedAtMillis: Long, endedAtMillis: Long) -> Unit)? = null,
+    fixedDevice: Device? = null
+) {
     val context = LocalContext.current
     var device by remember {
         mutableStateOf(
-            Device.byId(AppPrefs.getDefault(context, AppPrefs.KEY_DEFAULT_POMODORO_STYLE, Device.MODULE.id))
+            fixedDevice ?: Device.byId(AppPrefs.getDefault(context, AppPrefs.KEY_DEFAULT_POMODORO_STYLE, Device.MODULE.id))
         )
     }
     var snap by remember { mutableStateOf(TimerEngine.snapshot(context)) }
     var soundOn by remember { mutableStateOf(AppPrefs.sound(context)) }
     val askNotifications = rocks.ndot.widgets.app.LocalAskNotifications.current
 
-    var isCountUp by remember { mutableStateOf(false) }
-    var countUpRunning by remember { mutableStateOf(false) }
-    var countUpStartMillis by remember { mutableLongStateOf(0L) }
-    var countUpAccumulatedMs by remember { mutableLongStateOf(0L) }
-    var countUpCurrentElapsedMs by remember { mutableLongStateOf(0L) }
+    val initialActiveReading = remember { BookStore.getActiveReadingBook(context) }
+    var isCountUp by remember { mutableStateOf(initialActiveReading != null) }
+    var countUpRunning by remember { mutableStateOf(BookStore.readingRunning(context)) }
+    var countUpStartMillis by remember {
+        mutableLongStateOf(
+            if (initialActiveReading != null) BookStore.getActiveReadingStartTime(context)
+            else 0L
+        )
+    }
+    var countUpAccumulatedMs by remember { mutableLongStateOf(BookStore.readingAccumulated(context)) }
+    var countUpCurrentElapsedMs by remember {
+        mutableLongStateOf(
+            countUpAccumulatedMs + if (countUpRunning) (System.currentTimeMillis() - countUpStartMillis).coerceAtLeast(0L) else 0L
+        )
+    }
 
-    var showFinishReadingDialog by remember { mutableStateOf(false) }
     var activeReading by remember(snap.running, snap.phase, countUpRunning) {
         mutableStateOf(BookStore.getActiveReadingBook(context))
+    }
+
+    val handleFinishReading: () -> Unit = {
+        val reading = activeReading
+        if (reading != null) {
+            val (book, _) = reading
+            if (countUpRunning) {
+                countUpAccumulatedMs += System.currentTimeMillis() - countUpStartMillis
+                countUpCurrentElapsedMs = countUpAccumulatedMs
+                countUpRunning = false
+            }
+            val elapsedSeconds = if (isCountUp) {
+                (countUpCurrentElapsedMs / 1000L).coerceAtLeast(0L)
+            } else {
+                val startTime = BookStore.getActiveReadingStartTime(context)
+                ((System.currentTimeMillis() - startTime) / 1000L).coerceAtLeast(0L)
+            }
+            val capturedMinutes = if (elapsedSeconds > 0) ((elapsedSeconds + 30) / 60).toInt().coerceAtLeast(1) else 0
+            val startTime = if (isCountUp) (System.currentTimeMillis() - countUpCurrentElapsedMs) else BookStore.getActiveReadingStartTime(context)
+            val endTime = System.currentTimeMillis()
+
+            BookStore.setPendingFocusSeconds(context, book.id, elapsedSeconds)
+            BookStore.clearActiveReadingBook(context)
+            activeReading = null
+            countUpRunning = false
+            countUpAccumulatedMs = 0L
+            countUpCurrentElapsedMs = 0L
+            Feedback.success(context)
+
+            if (onFinishBookFocusSession != null) {
+                onFinishBookFocusSession(book.id, capturedMinutes, startTime, endTime)
+            } else {
+                Toast.makeText(context, "Captured ${capturedMinutes}m focus", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     fun refresh() {
@@ -124,7 +171,6 @@ fun PomodoroScreen() {
 
     LaunchedEffect(countUpRunning) {
         if (countUpRunning) {
-            countUpStartMillis = System.currentTimeMillis()
             while (countUpRunning) {
                 countUpCurrentElapsedMs = countUpAccumulatedMs + (System.currentTimeMillis() - countUpStartMillis)
                 delay(200L)
@@ -170,6 +216,7 @@ fun PomodoroScreen() {
                     countUpRunning = false
                     countUpAccumulatedMs = 0L
                     countUpCurrentElapsedMs = 0L
+                    BookStore.updateReadingClock(context, false, 0L, 0L)
                 } else {
                     TimerEngine.reset(context)
                 }
@@ -177,7 +224,7 @@ fun PomodoroScreen() {
                 refresh()
             })
         }
-        ChipRow(
+        if (fixedDevice == null) ChipRow(
             items = Device.entries.map { it.label },
             selected = device.ordinal,
             colors = chips,
@@ -215,7 +262,7 @@ fun PomodoroScreen() {
                             .clip(RoundedCornerShape(999.dp))
                             .background(if (isSel) (if (device == Device.MODULE) Color(0xFFEE8A2A) else Color(0xFFE0322A)) else Color.Transparent)
                             .clickable {
-                                if (isCountUp != up) {
+                                if (isCountUp != up && activeReading == null) {
                                     isCountUp = up
                                     Feedback.press(context, Feedback.Sound.DETENT, Feedback.Haptic.TICK)
                                 }
@@ -267,15 +314,10 @@ fun PomodoroScreen() {
                 }
                 Spacer(Modifier.width(8.dp))
                 rocks.ndot.widgets.kit.TextAction(
-                    text = if (isCountUp && countUpRunning) "STOP & LOG" else "LOG PAGES",
+                    text = "STOP & LOG",
                     color = if (device == Device.MODULE) Color(0xFFEE8A2A) else Color(0xFFE0322A),
                     onClick = {
-                        if (isCountUp && countUpRunning) {
-                            countUpAccumulatedMs += System.currentTimeMillis() - countUpStartMillis
-                            countUpCurrentElapsedMs = countUpAccumulatedMs
-                            countUpRunning = false
-                        }
-                        showFinishReadingDialog = true
+                        handleFinishReading()
                     }
                 )
             }
@@ -313,9 +355,6 @@ fun PomodoroScreen() {
                                         countUpCurrentElapsedMs = countUpAccumulatedMs
                                         countUpRunning = false
                                         Feedback.press(context, device.sound, Feedback.Haptic.CLICK)
-                                        if (activeReading != null) {
-                                            showFinishReadingDialog = true
-                                        }
                                     }
                                 }
                                 DeviceAction.RESET -> {
@@ -326,12 +365,7 @@ fun PomodoroScreen() {
                                 }
                                 DeviceAction.SKIP -> {
                                     if (activeReading != null) {
-                                        if (countUpRunning) {
-                                            countUpAccumulatedMs += System.currentTimeMillis() - countUpStartMillis
-                                            countUpCurrentElapsedMs = countUpAccumulatedMs
-                                            countUpRunning = false
-                                        }
-                                        showFinishReadingDialog = true
+                                        handleFinishReading()
                                     } else if (countUpCurrentElapsedMs >= 30_000L) {
                                         val durSec = countUpCurrentElapsedMs / 1000L
                                         val now = System.currentTimeMillis()
@@ -358,6 +392,9 @@ fun PomodoroScreen() {
                                     AppPrefs.setSound(context, soundOn)
                                 }
                                 else -> Unit
+                            }
+                            if (action == DeviceAction.TOGGLE || action == DeviceAction.RESET) {
+                                BookStore.updateReadingClock(context, countUpRunning, countUpAccumulatedMs, countUpStartMillis)
                             }
                         } else {
                             when (action) {
@@ -412,61 +449,7 @@ fun PomodoroScreen() {
         NavSpacer()
     }
 
-    if (showFinishReadingDialog) {
-        val reading = activeReading
-        if (reading != null) {
-            val (book, startPage) = reading
-            FinishReadingDialog(
-                book = book,
-                startPage = startPage,
-                onDismiss = { showFinishReadingDialog = false },
-                onSave = { endPage ->
-                    val now = System.currentTimeMillis()
-                    val durationSeconds = if (isCountUp) {
-                        (countUpCurrentElapsedMs / 1000L).coerceAtLeast(1L)
-                    } else {
-                        val startTime = BookStore.getActiveReadingStartTime(context)
-                        ((now - startTime) / 1000L).coerceAtLeast(60L)
-                    }
-                    val durationMinutes = (durationSeconds / 60L).toInt().coerceAtLeast(1)
-                    val pagesRead = (endPage - startPage).coerceAtLeast(0)
-                    val isPct = book.trackMode == BookTrackMode.PERCENTAGE
-                    val session = ReadingSessionLog(
-                        id = UUID.randomUUID().toString(),
-                        bookId = book.id,
-                        timestampMillis = if (isCountUp) (now - durationSeconds * 1000L) else BookStore.getActiveReadingStartTime(context),
-                        startPage = startPage,
-                        endPage = endPage,
-                        pagesRead = pagesRead,
-                        durationMinutes = durationMinutes,
-                        durationSeconds = durationSeconds,
-                        manuallyLogged = false
-                    )
-                    BookStore.addSession(context, session)
-                    val newStatus = if (endPage >= book.totalPages && book.totalPages > 0) BookStatus.COMPLETED else BookStatus.READING
-                    BookStore.upsertBook(context, book.copy(currentPage = endPage, status = newStatus))
-                    BookStore.clearActiveReadingBook(context)
-                    activeReading = null
-                    showFinishReadingDialog = false
-                    countUpRunning = false
-                    countUpAccumulatedMs = 0L
-                    countUpCurrentElapsedMs = 0L
-                    Feedback.success(context)
-                    val unitStr = if (isPct) "$pagesRead%" else "$pagesRead pages"
-                    Toast.makeText(context, "Logged $unitStr read in ${durationMinutes}m", Toast.LENGTH_SHORT).show()
-                },
-                onDiscard = {
-                    BookStore.clearActiveReadingBook(context)
-                    activeReading = null
-                    showFinishReadingDialog = false
-                    countUpRunning = false
-                    countUpAccumulatedMs = 0L
-                    countUpCurrentElapsedMs = 0L
-                    Toast.makeText(context, "Reading session discarded", Toast.LENGTH_SHORT).show()
-                }
-            )
-        }
-    }
+
 }
 
 private fun nextPreset(presets: List<Int>, current: Int): Int =
@@ -743,158 +726,3 @@ private fun PresetRow(
     }
     Spacer(Modifier.height(0.dp))
 }
-
-@Composable
-private fun FinishReadingDialog(
-    book: BookItem,
-    startPage: Int,
-    onDismiss: () -> Unit,
-    onSave: (Int) -> Unit,
-    onDiscard: () -> Unit
-) {
-    var endPageText by remember { mutableStateOf(book.currentPage.coerceAtLeast(startPage).toString()) }
-    val endPage = endPageText.toIntOrNull() ?: startPage
-    val pagesRead = (endPage - startPage).coerceAtLeast(0)
-
-    NdotSheet(onDismiss = onDismiss) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                BasicText(
-                    text = "LOG READING SESSION",
-                    style = TextStyle(color = Ink.BRASS, fontSize = 12.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold)
-                )
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .background(Ink.SURFACE_3)
-                        .clickable { onDismiss() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    BasicText("×", style = TextStyle(color = Ink.TEXT_WARM, fontSize = 18.sp))
-                }
-            }
-
-            Spacer(Modifier.height(12.dp))
-
-            BasicText(
-                text = book.title,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = TextStyle(color = Ink.TEXT_WARM, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-            )
-            BasicText(
-                text = "By ${book.author}",
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 12.sp)
-            )
-
-            Spacer(Modifier.height(16.dp))
-
-            // Start & End inputs
-            val isPct = book.trackMode == BookTrackMode.PERCENTAGE
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    BasicText(if (isPct) "STARTED AT (%)" else "STARTED AT", style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 10.sp, fontFamily = Fonts.mono))
-                    Spacer(Modifier.height(4.dp))
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Ink.SURFACE_3)
-                            .padding(12.dp)
-                    ) {
-                        BasicText(if (isPct) "$startPage%" else "P. $startPage", style = TextStyle(color = Ink.TEXT_WARM, fontSize = 14.sp, fontFamily = Fonts.mono))
-                    }
-                }
-
-                Column(modifier = Modifier.weight(1f)) {
-                    BasicText(if (isPct) "CURRENT / END %" else "CURRENT / END PAGE", style = TextStyle(color = Ink.BRASS, fontSize = 10.sp, fontFamily = Fonts.mono))
-                    Spacer(Modifier.height(4.dp))
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Ink.SURFACE_3)
-                            .border(1.dp, Ink.BRASS, RoundedCornerShape(12.dp))
-                            .padding(12.dp)
-                    ) {
-                        BasicTextField(
-                            value = endPageText,
-                            onValueChange = {
-                                val clean = it.filter { ch -> ch.isDigit() }
-                                endPageText = if (isPct) (clean.toIntOrNull()?.coerceIn(0, 100)?.toString() ?: clean) else clean
-                            },
-                            textStyle = TextStyle(color = Ink.TEXT_WARM, fontSize = 14.sp, fontFamily = Fonts.mono),
-                            cursorBrush = SolidColor(Ink.BRASS),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
-            }
-
-            Spacer(Modifier.height(12.dp))
-
-            // Calculated progress badge
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Ink.SURFACE_2)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                BasicText(if (isPct) "PROGRESS THIS SESSION:" else "PAGES READ THIS SESSION:", style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 11.sp, fontFamily = Fonts.mono))
-                val progBadge = if (isPct) "+$pagesRead%" else "+$pagesRead PAGES"
-                BasicText(progBadge, style = TextStyle(color = Ink.AMBER, fontSize = 12.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold))
-            }
-
-            Spacer(Modifier.height(20.dp))
-
-            // Action Buttons
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Ink.SURFACE_3)
-                        .clickable { onDiscard() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    BasicText("DISCARD", style = TextStyle(color = Ink.VERMILION, fontSize = 11.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold))
-                }
-
-                Box(
-                    modifier = Modifier
-                        .weight(2f)
-                        .height(44.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Ink.BRASS)
-                        .clickable { onSave(endPage) },
-                    contentAlignment = Alignment.Center
-                ) {
-                    BasicText("SAVE & FINISH", style = TextStyle(color = Ink.GROUND, fontSize = 12.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold))
-                }
-            }
-        }
-    }
-}
-

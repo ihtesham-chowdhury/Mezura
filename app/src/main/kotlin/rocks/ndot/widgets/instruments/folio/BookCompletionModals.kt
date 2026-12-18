@@ -126,7 +126,7 @@ fun MezuraBookRatingSheet(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    var selectedRating by remember(book.id) { mutableIntStateOf(if (initialRating in 1..5) initialRating else 5) }
+    var selectedRating by remember(book.id) { mutableIntStateOf(if (initialRating in 1..5) initialRating else 0) }
 
     Dialog(
         onDismissRequest = onDismiss,

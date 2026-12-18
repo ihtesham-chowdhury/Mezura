@@ -34,7 +34,7 @@ object BookStatsBitmapExporter {
             val safeTitle = stats.bookTitle.replace(Regex("[^\\p{L}\\p{N}_-]"), "_").take(24)
             val outFile = File(
                 sharedDir,
-                "Mezura_Reading_Record_${style.serialNumber}_${safeTitle}.png"
+                "${rocks.ndot.widgets.BuildConfig.READING_APP_NAME.replace(' ', '_')}_Reading_Record_${style.serialNumber}_${safeTitle}.png"
             )
             FileOutputStream(outFile).use { fos ->
                 bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)
@@ -54,11 +54,11 @@ object BookStatsBitmapExporter {
                 putExtra(Intent.EXTRA_STREAM, uri)
                 putExtra(
                     Intent.EXTRA_TEXT,
-                    "Completed \"${stats.bookTitle}\" (${stats.pagesRead} pages) — Recorded on Mezura."
+                    "Completed \"${stats.bookTitle}\" (${stats.pagesRead} pages) — Recorded on ${rocks.ndot.widgets.BuildConfig.READING_APP_NAME}."
                 )
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            val chooser = Intent.createChooser(shareIntent, "Share Mezura Reading Record").apply {
+            val chooser = Intent.createChooser(shareIntent, "Share ${rocks.ndot.widgets.BuildConfig.READING_APP_NAME} Reading Record").apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(chooser)

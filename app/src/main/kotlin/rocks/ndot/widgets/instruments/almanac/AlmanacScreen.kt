@@ -31,6 +31,11 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import rocks.ndot.widgets.instruments.folio.BookStore
+import rocks.ndot.widgets.instruments.folio.ReadingSessionsSheet
+import rocks.ndot.widgets.instruments.folio.readingDay
+import rocks.ndot.widgets.instruments.folio.readingDuration
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -86,17 +91,20 @@ import kotlin.math.roundToInt
 // Lens definition
 sealed class AlmanacLens {
     object All : AlmanacLens()
+    object Reading : AlmanacLens()
     data class HabitLens(val habitId: String, val name: String) : AlmanacLens()
     data class DreamLens(val dreamId: String, val name: String) : AlmanacLens()
 
     fun id(): String = when (this) {
         is All -> "all"
+        is Reading -> "reading"
         is HabitLens -> "habit_$habitId"
         is DreamLens -> "dream_$dreamId"
     }
 
     fun label(): String = when (this) {
         is All -> "ALL"
+        is Reading -> "READING"
         is HabitLens -> name
         is DreamLens -> name
     }
@@ -108,8 +116,16 @@ fun AlmanacScreen(
     onNavigateToDream: ((String) -> Unit)? = null
 ) {
     val context = LocalContext.current
+    LaunchedEffect(Unit) { rocks.ndot.widgets.instruments.folio.sync.DriveSyncCoordinator.requestSync(context) }
     val currentYear = remember { LocalDate.now().year }
     var selectedYear by remember { mutableIntStateOf(currentYear) }
+    val readingSessions by BookStore.sessionsFlow.collectAsState(initial = BookStore.getSessionsImmediate(context))
+    val readingBooks by BookStore.booksFlow.collectAsState(initial = BookStore.getBooksImmediate(context))
+    val liveBookIds = remember(readingBooks) { readingBooks.map { it.id }.toSet() }
+    val readingByDay = remember(readingSessions, liveBookIds) {
+        readingSessions.filter { it.bookId in liveBookIds && (it.durationSeconds > 0 || it.pagesRead > 0 || it.endPage > it.startPage) }.groupBy { readingDay(it.timestampMillis) }
+    }
+    var historyDay by remember { mutableStateOf<Long?>(null) }
     var selectedLens by remember { mutableStateOf<AlmanacLens>(AlmanacLens.All) }
 
     val habits = remember { HabitMasterStore.getHabits(context) }
@@ -251,7 +267,8 @@ fun AlmanacScreen(
         // 2. Lens Chips (Horizontal scrolling)
         val lensChips = remember(habits, dreams) {
             val list = mutableListOf<AlmanacLens>(AlmanacLens.All)
-            dreams.forEach { list.add(AlmanacLens.DreamLens(it.id, it.name)) }
+            list.add(AlmanacLens.Reading)
+        dreams.forEach { list.add(AlmanacLens.DreamLens(it.id, it.name)) }
             habits.forEach { list.add(AlmanacLens.HabitLens(it.id, it.name)) }
             list
         }
@@ -301,6 +318,7 @@ fun AlmanacScreen(
                 .padding(vertical = 12.dp, horizontal = 8.dp)
         ) {
             AlmanacDotGrid(
+                readingDays = readingByDay.keys,
                 year = selectedYear,
                 lens = selectedLens,
                 habits = habits,
@@ -331,9 +349,7 @@ fun AlmanacScreen(
             achievements.filter { it.epochDay in yearStartEpoch..yearEndEpoch }
         }
 
-        val activeDaysCount = remember(yearEntries) {
-            yearEntries.filter { it.kind == EntryKind.LOG && it.quantity > 0.0 }.map { it.epochDay }.distinct().size
-        }
+        val activeDaysCount = remember(yearEntries, readingByDay, selectedYear) { (yearEntries.filter { it.kind == EntryKind.LOG && it.quantity > 0.0 }.map { it.epochDay }.toSet() + readingByDay.keys.filter { it in yearStartEpoch..yearEndEpoch }).size }
         val goldDaysCount = remember(yearEntries, habits) {
             // Days where overall >= 1.25
             val days = yearEntries.map { it.epochDay }.distinct()
@@ -391,6 +407,9 @@ fun AlmanacScreen(
         NavSpacer()
     }
 
+    if (historyDay != null) {
+        ReadingSessionsSheet(readingBooks, readingSessions, day = historyDay, onDismiss = { historyDay = null })
+    }
     // Inspect Day Sheet
     if (inspectingDay != null) {
         AlmanacDaySheet(
@@ -401,6 +420,9 @@ fun AlmanacScreen(
             goals = goals,
             dreams = dreams,
             achievements = achievements,
+            readingRows = readingByDay[inspectingDay].orEmpty(),
+            readingTitles = readingBooks.associate { it.id to it.title },
+            onReading = { historyDay = inspectingDay; inspectingDay = null },
             onDismiss = { inspectingDay = null }
         )
     }
@@ -435,6 +457,7 @@ private fun StatTrioModule(label: String, value: String, accentColor: Color) {
 
 @Composable
 private fun AlmanacDotGrid(
+    readingDays: Set<Long>,
     year: Int,
     lens: AlmanacLens,
     habits: List<HabitItem>,
@@ -461,6 +484,7 @@ private fun AlmanacDotGrid(
                 val epoch = LocalDate.of(year, month, day).toEpochDay()
                 val targetHabits = when (lens) {
                     is AlmanacLens.All -> habits
+                is AlmanacLens.Reading -> emptyList()
                     is AlmanacLens.HabitLens -> habits.filter { it.id == lens.habitId }
                     is AlmanacLens.DreamLens -> habits.filter { it.dreamId == lens.dreamId }
                 }
@@ -548,7 +572,7 @@ private fun AlmanacDotGrid(
                                     center = Offset(x, y)
                                 )
                             }
-                            epoch < earliestStartEpoch && (agg?.entryCount ?: 0) == 0 -> {
+                            epoch < earliestStartEpoch && epoch !in readingDays && (agg?.entryCount ?: 0) == 0 -> {
                                 // Before tracking started: Hollow hairline ring
                                 drawCircle(
                                     color = Color(0xFF2B2E35),
@@ -605,7 +629,10 @@ private fun AlmanacDotGrid(
                             }
                         }
 
-                        // Today ring
+                        if (epoch in readingDays && (lens is AlmanacLens.All || lens is AlmanacLens.Reading) && !isFuture) {
+                        drawCircle(color = Ink.SAGE, radius = dotRadius + 2.dp.toPx(), center = Offset(x, y), style = Stroke(width = 1.4.dp.toPx()))
+                    }
+                    // Today ring
                         if (isToday) {
                             drawCircle(
                                 color = Ink.AMBER,
@@ -906,6 +933,9 @@ private fun DreamLineRow(
 
 @Composable
 private fun AlmanacDaySheet(
+    readingRows: List<rocks.ndot.widgets.instruments.folio.ReadingSessionLog>,
+    readingTitles: Map<String, String>,
+    onReading: () -> Unit,
     epochDay: Long,
     todayEpoch: Long,
     habits: List<HabitItem>,
@@ -979,14 +1009,22 @@ private fun AlmanacDaySheet(
 
             Spacer(Modifier.height(14.dp))
 
-            // Habit breakdown list for this day
+            if (readingRows.isNotEmpty()) {
+            BasicText("READING", style = TextStyle(color = Ink.TEXT_FAINT_V4, fontSize = 10.sp))
+            BasicText("${readingRows.size} sessions · ${readingRows.sumOf { it.pagesRead }} pages · ${readingDuration(readingRows.sumOf { it.durationSeconds })}", Modifier.clickable(onClick = onReading).padding(vertical = 8.dp), style = TextStyle(color = Ink.SAGE, fontSize = 14.sp))
+            readingRows.sortedByDescending { it.timestampMillis }.forEach { row ->
+                BasicText("${readingTitles[row.bookId] ?: "Book"} · ${row.startPage} → ${row.endPage} · ${readingDuration(row.durationSeconds)}", Modifier.clickable(onClick = onReading).padding(vertical = 5.dp), style = TextStyle(color = Ink.TEXT_WARM, fontSize = 13.sp))
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+        // Habit breakdown list for this day
             BasicText(
                 text = "LOGGED PRACTICES",
                 style = TextStyle(color = Ink.TEXT_FAINT_V4, fontSize = 10.sp, fontFamily = Fonts.mono)
             )
             Spacer(Modifier.height(6.dp))
 
-            if (dayEntries.isEmpty()) {
+            if (dayEntries.isEmpty() && readingRows.isEmpty()) {
                 BasicText(
                     text = "No activities recorded on this date.",
                     style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 12.sp)

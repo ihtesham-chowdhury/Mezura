@@ -31,3 +31,22 @@ ndot-release.*
 *.apk
 *.aab
 app/release/
+
+# Large screen recordings and design inspiration media
+Design Inspiration/
+*.mp4
+
+# Environment and sensitive configs
+.env
+.env.*
+
+# Executables and installers
+*.exe
+*.msi
+
+# Media scratch and test assets
+*.wav
+test_soundtrack.wav
+test_frame_*.jpg
+video_engine/
+Mezurea Screenshots/

@@ -45,13 +45,18 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.launch
+import rocks.ndot.widgets.instruments.folio.BookExportImportEngine
+import rocks.ndot.widgets.instruments.folio.BookStore
 import rocks.ndot.widgets.instruments.folio.DriveBackupManager
 import rocks.ndot.widgets.kit.ChipColors
 import rocks.ndot.widgets.kit.ChipRow
 import rocks.ndot.widgets.kit.ColorTheme
 
 @Composable
-fun SettingsScreen(onBack: () -> Unit) {
+fun SettingsScreen(
+    onBack: () -> Unit,
+    onOpenShelfPlayground: (() -> Unit)? = null
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var sound by remember { mutableStateOf(AppPrefs.sound(context)) }
@@ -89,12 +94,24 @@ fun SettingsScreen(onBack: () -> Unit) {
         if (uri != null) {
             scope.launch {
                 val ok = DriveBackupManager.restoreFromZip(context, uri)
-                Toast.makeText(
-                    context,
-                    if (ok) "Archive restored successfully" else "Failed to restore archive",
-                    Toast.LENGTH_SHORT
-                ).show()
-                if (ok) Feedback.confirmDefault(context)
+                if (ok) {
+                    BookStore.loadAll(context)
+                    BookStore.loadSessions(context)
+                    Toast.makeText(context, "Archive restored successfully", Toast.LENGTH_SHORT).show()
+                    Feedback.confirmDefault(context)
+                } else {
+                    val summary = BookExportImportEngine.importLibrary(context, uri)
+                    if (summary.totalImported > 0) {
+                        Toast.makeText(
+                            context,
+                            "Imported ${summary.totalImported} books (${summary.newBooks} new, ${summary.updatedBooks} updated)",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        Feedback.confirmDefault(context)
+                    } else {
+                        Toast.makeText(context, "Failed to restore archive", Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
         }
     }
@@ -109,7 +126,7 @@ fun SettingsScreen(onBack: () -> Unit) {
                     AppPrefs.setHaptics(context, it)
                     if (it) Feedback.haptic(context, Feedback.Haptic.CLICK)
                 }
-                SwitchRow("Keep screen on", "While an instrument is running", awake) { awake = it; AppPrefs.setKeepAwake(context, it) }
+                SwitchRow("Keep screen on during timers", "On while timing · Off follows your screen timeout", awake) { awake = it; AppPrefs.setKeepAwake(context, it) }
             }
             Spacer(Modifier.height(14.dp))
             Group {
@@ -146,6 +163,14 @@ fun SettingsScreen(onBack: () -> Unit) {
             Group {
                 LinkRow("Widget settings", "Colour, transparency, focus lengths, permissions") {
                     context.startActivity(Intent(context, WidgetSettingsActivity::class.java))
+                }
+            }
+            if (rocks.ndot.widgets.BuildConfig.DEBUG && onOpenShelfPlayground != null) {
+                Spacer(Modifier.height(14.dp))
+                Group {
+                    LinkRow("Shelf Playground (Debug)", "Test 235-book and 1000-book fixtures, bounds and density") {
+                        onOpenShelfPlayground()
+                    }
                 }
             }
             Spacer(Modifier.height(22.dp))

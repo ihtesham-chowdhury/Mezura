@@ -70,67 +70,101 @@ private const val JS_INTERCEPTOR = """
 (function() {
     if (window.__coverInterceptorInstalled) return;
     window.__coverInterceptorInstalled = true;
-
-    function getBestImageUrl(el) {
-        if (!el) return null;
-
-        // 1. Bing Images m-attribute JSON containing full-res murl
-        let mElem = el.closest('[m]');
-        if (mElem) {
-            try {
-                let data = JSON.parse(mElem.getAttribute('m'));
-                if (data && data.murl && data.murl.startsWith('http')) return data.murl;
-                if (data && data.turl && data.turl.startsWith('http')) return data.turl;
-            } catch(e) {}
-        }
-
-        // 2. Google Images anchor ?imgurl= parameter for original image
-        let a = el.closest('a');
-        if (a && a.href) {
-            let match = a.href.match(/[?&]imgurl=([^&]+)/);
-            if (match && match[1]) {
-                try {
-                    return decodeURIComponent(match[1]);
-                } catch(e) {
-                    return match[1];
-                }
+    function valid(u) { return !!u && (/^https?:\/\//i.test(u) || /^data:image\//i.test(u)); }
+    function originalFromLink(link) {
+        if (!link) return null;
+        try {
+            const u = new URL(link, location.href);
+            for (const key of ['imgurl', 'mediaurl', 'mediaUrl']) {
+                const value = u.searchParams.get(key);
+                if (valid(value)) return value;
             }
-        }
-
-        // 3. Directly clicked or descendant <img>
-        let img = el.tagName === 'IMG' ? el : (el.querySelector('img') || el.closest('img'));
-        if (img) {
-            let src = img.getAttribute('src') || img.src || img.getAttribute('data-src') || img.currentSrc;
-            if (src && (src.startsWith('http') || src.startsWith('data:image'))) {
-                return src;
-            }
-        }
-
+        } catch (_) {}
         return null;
     }
-
-    document.addEventListener('click', function(e) {
-        let url = getBestImageUrl(e.target);
-        if (url) {
-            e.preventDefault();
-            e.stopPropagation();
-            if (window.CoverBridge) {
-                window.CoverBridge.onImageClicked(url);
+    function getBestImageUrl(target) {
+        let el = target && target.nodeType === 1 ? target : (target && target.parentElement);
+        if (!el) return null;
+        let img = el.closest('img') || el.querySelector('img');
+        let nodes = [el];
+        let parent = el;
+        for (let i = 0; i < 9 && parent; i++) { parent = parent.parentElement; if (parent) nodes.push(parent); }
+        for (const node of nodes) {
+            const linkUrl = originalFromLink(node.href || (node.closest && node.closest('a') && node.closest('a').href));
+            if (linkUrl) return linkUrl;
+            for (const attr of ['data-iurl', 'data-imgurl', 'data-image-url', 'data-url', 'data-src']) {
+                const value = node.getAttribute && node.getAttribute(attr);
+                if (valid(value)) return value;
+            }
+            const meta = node.getAttribute && node.getAttribute('m');
+            if (meta) {
+                try {
+                    const data = JSON.parse(meta);
+                    if (valid(data.murl)) return data.murl;
+                    // Prefer the original; thumbnail is the final fallback.
+                } catch (_) {}
             }
         }
-    }, true);
+        if (img) {
+            const candidates = [img.getAttribute('data-iurl'), img.getAttribute('data-src'), img.currentSrc, img.src];
+            for (const value of candidates) if (valid(value)) return value;
+            const srcset = img.getAttribute('srcset');
+            if (srcset) { const value = srcset.split(',').pop().trim().split(/\s+/)[0]; if (valid(value)) return value; }
+        }
+        return null;
+    }
+    let lastSent = '', lastSentAt = 0;
+    function intercept(e) {
+        const url = getBestImageUrl(e.target);
+        if (!valid(url)) return;
+        const now = Date.now();
+        if (url === lastSent && now - lastSentAt < 900) { e.preventDefault(); e.stopImmediatePropagation(); return; }
+        lastSent = url; lastSentAt = now;
+        e.preventDefault(); e.stopPropagation();
+        if (e.stopImmediatePropagation) e.stopImmediatePropagation();
+        if (window.CoverBridge) window.CoverBridge.onImageClicked(url);
+    }
+    document.addEventListener('click', intercept, true);
+    // Click capture also handles taps; avoid intercepting scrolling gestures.
+    
 })();
 """
+
+private val ALLOWED_IMAGE_SEARCH_HOSTS = listOf(
+    "google.com",
+    "www.google.com",
+    "bing.com",
+    "www.bing.com",
+    "gstatic.com",
+    "bing.net"
+)
+
+private fun isAllowedImageSearchUrl(url: String?): Boolean {
+    if (url.isNullOrBlank()) return false
+    val uri = try { android.net.Uri.parse(url) } catch (_: Exception) { return false }
+    if (uri.scheme?.lowercase() != "https") return false
+    val host = uri.host?.lowercase() ?: return false
+    return ALLOWED_IMAGE_SEARCH_HOSTS.any { host == it || host.endsWith(".$it") }
+}
 
 /**
  * JavaScript Bridge for Android WebView that receives clicked image URLs.
  */
 private class CoverBridge(
+    private val webView: WebView,
     private val onImageSelected: (String) -> Unit
 ) {
     @JavascriptInterface
     fun onImageClicked(url: String) {
-        onImageSelected(url)
+        webView.post { applyImage(url) }
+    }
+    private fun applyImage(url: String) {
+        val currentOrigin = webView.url
+        if (!isAllowedImageSearchUrl(currentOrigin)) return
+        val safeUrl = OnlineCoverUrlExtractor.extractDirectImageUrl(url, currentOrigin) ?: return
+        if (safeUrl.startsWith("https://", ignoreCase = true) || safeUrl.startsWith("data:image/", ignoreCase = true)) {
+            onImageSelected(safeUrl)
+        }
     }
 }
 
@@ -188,8 +222,14 @@ fun OnlineCoverPickerDialog(
         return "https://www.bing.com/images/search?q=$enc"
     }
 
-    fun handlePickedImageUrl(rawUrl: String) {
+    fun handlePickedImageUrl(selectedUrl: String) {
+        val rawUrl = OnlineCoverUrlExtractor.extractDirectImageUrl(selectedUrl, webViewRef?.url) ?: return
         if (isDownloading) return
+        val imageReferer = webViewRef?.url ?: when (activeTab) {
+            CoverDialogTab.GOOGLE -> "https://www.google.com/"
+            CoverDialogTab.BING -> "https://www.bing.com/"
+            CoverDialogTab.CATALOG -> "https://books.google.com/"
+        }
         isDownloading = true
         downloadingStatus = "APPLYING SELECTED COVER..."
         downloadingUrl = rawUrl
@@ -211,7 +251,7 @@ fun OnlineCoverPickerDialog(
                         null
                     }
                 } else if (rawUrl.startsWith("http://") || rawUrl.startsWith("https://")) {
-                    BookMetadataFetcher.downloadCoverToCustom(context, bookId, rawUrl)
+                    BookMetadataFetcher.downloadCoverToCustom(context, bookId, rawUrl, imageReferer) ?: BookMetadataFetcher.downloadCoverToCustom(context, bookId, rawUrl, runCatching { java.net.URI(rawUrl).let { "${it.scheme}://${it.host}/" } }.getOrNull())
                 } else {
                     null
                 }
@@ -223,6 +263,7 @@ fun OnlineCoverPickerDialog(
                 isDownloading = false
                 downloadingUrl = null
                 if (localPath != null) {
+                    BookCoverImageLoader.evictBook(bookId)
                     Feedback.success(context)
                     Toast.makeText(context, "Cover applied successfully!", Toast.LENGTH_SHORT).show()
                     onCoverSelected(localPath, rawUrl)
@@ -255,15 +296,15 @@ fun OnlineCoverPickerDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xEE08090C))
+                .background(if (false) Color(0xEEF7F4EF) else Color(0xEE08090C))
                 .padding(horizontal = 10.dp, vertical = 16.dp)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .clip(RoundedCornerShape(18.dp))
-                    .background(Color(0xFF14161C))
-                    .border(1.dp, Color(0xFF2E333E), RoundedCornerShape(18.dp))
+                    .background(Ink.SURFACE_1)
+                    .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(18.dp))
                     .padding(14.dp)
             ) {
                 // Top Header Row
@@ -294,11 +335,11 @@ fun OnlineCoverPickerDialog(
                         modifier = Modifier
                             .size(32.dp)
                             .clip(RoundedCornerShape(8.dp))
-                            .background(Color(0xFF22252C))
+                            .background(Ink.SURFACE_2)
                             .clickable { onDismiss() },
                         contentAlignment = Alignment.Center
                     ) {
-                        BasicText("✕", style = TextStyle(color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold))
+                        BasicText("✕", style = TextStyle(color = Ink.TEXT_WARM, fontSize = 13.sp, fontWeight = FontWeight.Bold))
                     }
                 }
 
@@ -310,8 +351,8 @@ fun OnlineCoverPickerDialog(
                         .fillMaxWidth()
                         .height(36.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF0F1116))
-                        .border(1.dp, Color(0xFF262A35), RoundedCornerShape(10.dp))
+                        .background(Ink.SURFACE_1)
+                        .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(10.dp))
                         .padding(2.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
@@ -350,7 +391,7 @@ fun OnlineCoverPickerDialog(
                                 BasicText(
                                     text = tab.label,
                                     style = TextStyle(
-                                        color = if (isSel) Color(0xFF0C0E12) else Color(0xFFCBD2DE),
+                                        color = if (isSel) Ink.GROUND else Ink.TEXT_WARM,
                                         fontSize = 11.sp,
                                         fontFamily = Fonts.mono,
                                         fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium
@@ -369,8 +410,8 @@ fun OnlineCoverPickerDialog(
                         .fillMaxWidth()
                         .height(42.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(Color(0xFF1C1F27))
-                        .border(1.dp, Color(0xFF333845), RoundedCornerShape(10.dp))
+                        .background(Ink.SURFACE_2)
+                        .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(10.dp))
                         .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -378,12 +419,12 @@ fun OnlineCoverPickerDialog(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
                         modifier = Modifier.weight(1f),
-                        textStyle = TextStyle(color = Color.White, fontSize = 13.sp, fontFamily = FontFamily.Default),
+                        textStyle = TextStyle(color = Ink.TEXT_WARM, fontSize = 13.sp, fontFamily = FontFamily.Default),
                         cursorBrush = SolidColor(Ink.BRASS),
                         singleLine = true,
                         decorationBox = { innerTextField ->
                             if (searchQuery.isEmpty()) {
-                                BasicText("Search title, author, or keywords...", style = TextStyle(color = Color(0xFF6B7280), fontSize = 13.sp))
+                            BasicText("Search title, author, or keywords...", style = TextStyle(color = Ink.TEXT_FAINT_V4, fontSize = 13.sp))
                             }
                             innerTextField()
                         }
@@ -397,7 +438,7 @@ fun OnlineCoverPickerDialog(
                             modifier = Modifier
                                 .size(30.dp)
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(Color(0xFF262B36))
+                                .background(Ink.SURFACE_2)
                                 .clickable {
                                     if (webViewRef?.canGoBack() == true) {
                                         webViewRef?.goBack()
@@ -405,7 +446,7 @@ fun OnlineCoverPickerDialog(
                                 },
                             contentAlignment = Alignment.Center
                         ) {
-                            BasicText("◀", style = TextStyle(color = Color.White, fontSize = 11.sp))
+                            BasicText("◀", style = TextStyle(color = Ink.TEXT_WARM, fontSize = 11.sp))
                         }
 
                         Spacer(Modifier.width(4.dp))
@@ -415,11 +456,11 @@ fun OnlineCoverPickerDialog(
                             modifier = Modifier
                                 .size(30.dp)
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(Color(0xFF262B36))
+                                .background(Ink.SURFACE_2)
                                 .clickable { webViewRef?.reload() },
                             contentAlignment = Alignment.Center
                         ) {
-                            BasicText("↻", style = TextStyle(color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold))
+                            BasicText("↻", style = TextStyle(color = Ink.TEXT_WARM, fontSize = 13.sp, fontWeight = FontWeight.Bold))
                         }
 
                         Spacer(Modifier.width(6.dp))
@@ -501,14 +542,14 @@ fun OnlineCoverPickerDialog(
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(Color(0xDD0B0D12)),
+                        .background(if (false) Color(0xEFFFFFFF) else Color(0xDD0B0D12)),
                             contentAlignment = Alignment.Center
                         ) {
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(14.dp))
-                                    .background(Color(0xFF1B1E26))
+                                    .background(Ink.SURFACE_2)
                                     .border(1.dp, Ink.BRASS, RoundedCornerShape(14.dp))
                                     .padding(24.dp)
                             ) {
@@ -525,7 +566,7 @@ fun OnlineCoverPickerDialog(
                                 Spacer(Modifier.height(8.dp))
                                 BasicText(
                                     text = "Extracting, saving and applying to book card...",
-                                    style = TextStyle(color = Color(0xFFC0CAD8), fontSize = 11.sp)
+                        style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 11.sp)
                                 )
                             }
                         }
@@ -540,8 +581,8 @@ fun OnlineCoverPickerDialog(
                         .fillMaxWidth()
                         .height(38.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(Color(0xFF181A20))
-                        .border(1.dp, Color(0xFF2A2E38), RoundedCornerShape(8.dp))
+                        .background(Ink.SURFACE_2)
+                        .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(8.dp))
                         .padding(horizontal = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -549,12 +590,12 @@ fun OnlineCoverPickerDialog(
                         value = pasteUrl,
                         onValueChange = { pasteUrl = it },
                         modifier = Modifier.weight(1f),
-                        textStyle = TextStyle(color = Color(0xFFD4D8E2), fontSize = 11.sp, fontFamily = Fonts.mono),
+                        textStyle = TextStyle(color = Ink.TEXT_WARM, fontSize = 11.sp, fontFamily = Fonts.mono),
                         cursorBrush = SolidColor(Ink.BRASS),
                         singleLine = true,
                         decorationBox = { innerTextField ->
                             if (pasteUrl.isEmpty()) {
-                                BasicText("Or paste direct image URL (jpg / png / webp)...", style = TextStyle(color = Color(0xFF555B68), fontSize = 11.sp, fontFamily = Fonts.mono))
+                                BasicText("Or paste direct image URL (jpg / png / webp)...", style = TextStyle(color = Ink.TEXT_FAINT_V4, fontSize = 11.sp, fontFamily = Fonts.mono))
                             }
                             innerTextField()
                         }
@@ -565,7 +606,7 @@ fun OnlineCoverPickerDialog(
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(Color(0xFF2E3A4E))
+                                .background(Ink.SURFACE_2)
                                 .clickable {
                                     val trimmedUrl = pasteUrl.trim()
                                     if (trimmedUrl.startsWith("http://") || trimmedUrl.startsWith("https://") || trimmedUrl.startsWith("data:image/")) {
@@ -620,8 +661,8 @@ private fun CatalogCoversView(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .background(if (isSel) Ink.BRASS else Color(0xFF1F222B))
-                        .border(1.dp, if (isSel) Ink.BRASS else Color(0xFF333847), RoundedCornerShape(8.dp))
+                        .background(if (isSel) Ink.BRASS else Ink.SURFACE_2)
+                        .border(1.dp, if (isSel) Ink.BRASS else Ink.HAIRLINE_V4, RoundedCornerShape(8.dp))
                         .clickable {
                             onFilterSelected(filter)
                             Feedback.tick(context)
@@ -631,7 +672,7 @@ private fun CatalogCoversView(
                     BasicText(
                         text = if (count > 0) "${filter.label} ($count)" else filter.label,
                         style = TextStyle(
-                            color = if (isSel) Color.Black else Color(0xFFC0CAD8),
+                            color = if (isSel) Ink.GROUND else Ink.TEXT_MUTED_V4,
                             fontSize = 10.sp,
                             fontFamily = Fonts.mono,
                             fontWeight = FontWeight.Bold
@@ -713,8 +754,8 @@ private fun WebCoverView(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(6.dp))
-                .background(Color(0xFF17202E))
-                .border(1.dp, Color(0xFF223652), RoundedCornerShape(6.dp))
+                .background(Ink.SURFACE_2)
+                .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(6.dp))
                 .padding(horizontal = 8.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -732,10 +773,11 @@ private fun WebCoverView(
                 .weight(1f)
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(8.dp))
-                .border(1.dp, Color(0xFF262C38), RoundedCornerShape(8.dp))
+                .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(8.dp))
         ) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
+                onRelease = { it.removeJavascriptInterface("CoverBridge"); it.stopLoading(); it.destroy() },
                 factory = { ctx ->
                     WebView(ctx).apply {
                         settings.apply {
@@ -743,17 +785,27 @@ private fun WebCoverView(
                             domStorageEnabled = true
                             loadWithOverviewMode = true
                             useWideViewPort = true
-                            mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                            allowFileAccess = false
+                            allowContentAccess = false
+                            @Suppress("DEPRECATION")
+                            allowFileAccessFromFileURLs = false
+                            @Suppress("DEPRECATION")
+                            allowUniversalAccessFromFileURLs = false
                             userAgentString = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
                         }
 
-                        addJavascriptInterface(CoverBridge { rawUrl ->
-                            post { onImageSelected(rawUrl) }
-                        }, "CoverBridge")
+                        addJavascriptInterface(CoverBridge(
+                            webView = this,
+                            onImageSelected = { rawUrl -> post { onImageSelected(rawUrl) } }
+                        ), "CoverBridge")
 
                         webViewClient = object : WebViewClient() {
                             override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                                 val reqUrl = request?.url?.toString() ?: ""
+                                if (!isAllowedImageSearchUrl(reqUrl)) {
+                                    return true // Block navigation outside allowlist
+                                }
                                 if (reqUrl.contains("imgurl=")) {
                                     val match = Regex("""imgurl=([^&]+)""").find(reqUrl)
                                     if (match != null) {
@@ -762,8 +814,15 @@ private fun WebCoverView(
                                         } catch (e: Exception) {
                                             match.groupValues[1]
                                         }
-                                        post { onImageSelected(decoded) }
-                                        return true
+                                        val safeDecoded = if (decoded.startsWith("http://", ignoreCase = true)) {
+                                            decoded.replaceFirst("http://", "https://", ignoreCase = true)
+                                        } else {
+                                            decoded
+                                        }
+                                        if (safeDecoded.startsWith("https://", ignoreCase = true) || safeDecoded.startsWith("data:image/", ignoreCase = true)) {
+                                            post { onImageSelected(safeDecoded) }
+                                            return true
+                                        }
                                     }
                                 }
                                 return false
@@ -771,7 +830,9 @@ private fun WebCoverView(
 
                             override fun onPageFinished(view: WebView?, url: String?) {
                                 super.onPageFinished(view, url)
-                                view?.evaluateJavascript(JS_INTERCEPTOR, null)
+                                if (isAllowedImageSearchUrl(url)) {
+                                    view?.evaluateJavascript(JS_INTERCEPTOR, null)
+                                }
                             }
                         }
 
@@ -794,8 +855,8 @@ private fun CoverCandidateCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xFF1B1E25))
-            .border(1.dp, Color(0xFF2C313C), RoundedCornerShape(10.dp))
+            .background(Ink.SURFACE_2)
+            .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)
             .padding(6.dp)
     ) {
@@ -804,7 +865,7 @@ private fun CoverCandidateCard(
                 .fillMaxWidth()
                 .aspectRatio(0.68f)
                 .clip(RoundedCornerShape(6.dp))
-                .background(Color(0xFF111317)),
+                .background(Ink.SURFACE_1),
             contentAlignment = Alignment.Center
         ) {
             AsyncCoverThumbnail(
@@ -818,7 +879,7 @@ private fun CoverCandidateCard(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color(0xCC000000)),
+                        .background(Ink.GROUND.copy(alpha = 0.8f)),
                     contentAlignment = Alignment.Center
                 ) {
                     BasicText(
@@ -845,7 +906,7 @@ private fun CoverCandidateCard(
         if (candidate.title.isNotBlank()) {
             BasicText(
                 text = candidate.title,
-                style = TextStyle(color = Color(0xFFCBD2DE), fontSize = 10.sp, fontFamily = FontFamily.Default),
+                style = TextStyle(color = Ink.TEXT_WARM, fontSize = 10.sp, fontFamily = FontFamily.Default),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )

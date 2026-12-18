@@ -196,17 +196,16 @@ sealed interface BookCompletionFlowState {
 object BookStatsCalculator {
 
     fun loadCoverImageBitmap(context: Context, book: BookItem): ImageBitmap? {
-        val cachedKey = book.customCoverPath ?: book.coverLocalPath
-        if (cachedKey != null) {
-            val cached = CoverImageCache.get(cachedKey)
-            if (cached != null) return cached
-        }
+        // Decode from the cover file for print, independently of the grid thumbnail cache.
         val file = book.resolveCoverFile(context) ?: return null
         return try {
-            val bmp = BitmapFactory.decodeFile(file.absolutePath)
-            bmp?.asImageBitmap()?.also {
-                if (cachedKey != null) CoverImageCache.put(cachedKey, it)
-            }
+            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, options)
+            var sample = 1
+            while (min(options.outWidth, options.outHeight) / (2 * sample) >= 800) sample *= 2
+            options.inJustDecodeBounds = false
+            options.inSampleSize = sample
+            BitmapFactory.decodeFile(file.absolutePath, options)?.asImageBitmap()
         } catch (_: Exception) {
             null
         }
@@ -225,69 +224,26 @@ object BookStatsCalculator {
         val startMs = min(rawStart, rawEnd)
         val endMs = max(rawStart, rawEnd)
 
-        val spanDays = getInclusiveDaySpan(startMs, endMs)
-        val pagesRead = book.totalPages.coerceAtLeast(1)
-        val fallbackPace = 40 // default 40 pages / hour
-
-        val realSessions = bookSessions.filter { it.pagesRead > 0 }
-        val maxPagesDay: Int
-        val maxMinsDay: Int
-        val totalSec: Long
-        val avgPgsPerHour: Int
-        val longestStreak: Int
-
-        if (realSessions.isNotEmpty()) {
-            val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
-            val logsByDay = realSessions.groupBy { sdf.format(Date(it.timestampMillis)) }
-
-            val totalSessionPages = realSessions.sumOf { it.pagesRead }
-            val totalSessionSeconds = realSessions.sumOf {
-                if (it.durationSeconds > 0) it.durationSeconds else (it.durationMinutes * 60L)
-            }
-
-            val effectivePace = if (totalSessionSeconds > 0) {
-                (totalSessionPages / (totalSessionSeconds / 3600.0)).coerceIn(10.0, 150.0)
-            } else fallbackPace.toDouble()
-
-            val untimedPages = max(0, pagesRead - totalSessionPages)
-            val untimedSeconds = Math.round((untimedPages / effectivePace) * 3600.0)
-            totalSec = totalSessionSeconds + untimedSeconds
-
-            var maxP = logsByDay.values.maxOfOrNull { dayLogs -> dayLogs.sumOf { it.pagesRead } } ?: 0
-            var maxS = logsByDay.values.maxOfOrNull { dayLogs ->
-                dayLogs.sumOf { if (it.durationSeconds > 0) it.durationSeconds else (it.durationMinutes * 60L) }
-            } ?: 0L
-
-            if (untimedPages > 0) {
-                val distributedDailyPages = ceil(pagesRead.toDouble() / spanDays).toInt()
-                val distributedDailySeconds = Math.round(totalSec.toDouble() / spanDays)
-                maxP = max(maxP, distributedDailyPages)
-                maxS = max(maxS, distributedDailySeconds)
-            }
-
-            maxPagesDay = max(1, maxP)
-            maxMinsDay = max(1, (maxS / 60L).toInt())
-            val consecutiveStreak = computeLongestConsecutiveDays(logsByDay.keys)
-            longestStreak = if (untimedPages > 0) max(consecutiveStreak, spanDays) else max(1, consecutiveStreak)
-
-            val hoursFloat = totalSec / 3600.0
-            avgPgsPerHour = if (hoursFloat > 0.0) {
-                (pagesRead / hoursFloat).roundToInt().coerceIn(1, 150)
-            } else fallbackPace
-        } else {
-            // NO granular daily sessions exist (e.g. marked Read or slider dragged to 100%)
-            totalSec = Math.round((pagesRead.toDouble() / fallbackPace) * 3600.0)
-            val distributedDailyPages = ceil(pagesRead.toDouble() / spanDays).toInt()
-            val distributedDailyMinutes = max(1, Math.round(totalSec.toDouble() / 60.0 / spanDays).toInt())
-
-            maxPagesDay = max(1, distributedDailyPages)
-            maxMinsDay = distributedDailyMinutes
-            longestStreak = spanDays
-            avgPgsPerHour = fallbackPace
+        val pagesRead = book.totalPages.coerceAtLeast(0)
+        val byDay = bookSessions.groupBy {
+            java.time.Instant.ofEpochMilli(it.timestampMillis).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
         }
-
+        val totalSec = bookSessions.sumOf { it.durationSeconds.coerceAtLeast(0) }
+        val paired = bookSessions.filter { it.durationSeconds > 0 && it.pagesRead > 0 }
+        val pairedSec = paired.sumOf { it.durationSeconds }
+        val avgPgsPerHour = if (pairedSec > 0) (paired.sumOf { it.pagesRead } * 3600.0 / pairedSec).roundToInt() else 0
+        val maxPagesDay = byDay.values.maxOfOrNull { rows -> rows.sumOf { it.pagesRead } } ?: 0
+        val maxMinsDay = ((byDay.values.maxOfOrNull { rows -> rows.sumOf { it.durationSeconds.coerceAtLeast(0) } } ?: 0L) / 60L).toInt()
+        var streak = 0
+        var longestStreak = 0
+        var previous: java.time.LocalDate? = null
+        byDay.keys.sorted().forEach { date ->
+            streak = if (previous?.plusDays(1) == date) streak + 1 else 1
+            longestStreak = maxOf(longestStreak, streak)
+            previous = date
+        }
         val coverBmp = loadCoverImageBitmap(context, book)
-        val finalRating = (overrideRating ?: if (book.rating > 0) book.rating else 5).coerceIn(1, 5)
+        val finalRating = (overrideRating ?: book.rating).coerceIn(0, 5)
 
         return BookCompletionStats(
             bookId = book.id,

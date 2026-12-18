@@ -123,7 +123,7 @@ fun FolioStatsCanvas(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         // ---------------------------------------------------------------------
-        // 1. MEZURA READING RECORD (9 DESIGN STYLES STUDIO)
+        // 1. ${rocks.ndot.widgets.BuildConfig.READING_APP_NAME.uppercase(java.util.Locale.ROOT)} READING RECORD (9 DESIGN STYLES STUDIO)
         // ---------------------------------------------------------------------
         if (currentStudioBook != null) {
             val studioStats = remember(currentStudioBook, sessions) {
@@ -146,7 +146,7 @@ fun FolioStatsCanvas(
                 ) {
                     Column {
                         BasicText(
-                            text = "MEZURA READING RECORD",
+                            text = "${rocks.ndot.widgets.BuildConfig.READING_APP_NAME.uppercase(java.util.Locale.ROOT)} READING RECORD",
                             style = TextStyle(
                                 color = Ink.BRASS,
                                 fontSize = 11.5.sp,

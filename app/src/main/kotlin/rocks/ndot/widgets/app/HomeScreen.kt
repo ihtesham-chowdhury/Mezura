@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -91,7 +92,8 @@ fun HomeScreen(
     var showNewRoutineSheet by remember { mutableStateOf(false) }
 
     // Trace snapshot data
-    val traceSummary = remember(today) { TraceLedger.getDaySummary(context, today) }
+    val readingSessions by rocks.ndot.widgets.instruments.folio.BookStore.sessionsFlow.collectAsState(initial = rocks.ndot.widgets.instruments.folio.BookStore.getSessionsImmediate(context))
+    val traceSummary = remember(today, readingSessions) { TraceLedger.getDaySummary(context, today) }
 
     LightChrome(false)
 
