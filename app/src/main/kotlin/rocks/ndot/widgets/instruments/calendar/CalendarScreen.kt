@@ -102,8 +102,8 @@ fun CalendarScreen() {
     }
     val today = remember { LocalDate.now() }
     var selected by remember { mutableStateOf(today) }
-    val locale = Locale.getDefault()
-    val firstDay = remember { WeekFields.of(locale).firstDayOfWeek }
+    val locale = androidx.compose.ui.platform.LocalLocale.current.platformLocale
+    val firstDay = remember(locale) { WeekFields.of(locale).firstDayOfWeek }
     val monthPager = rememberPagerState(initialPage = CENTER) { PAGES }
     val yearPager = rememberPagerState(initialPage = CENTER) { PAGES }
     val scope = rememberCoroutineScope()

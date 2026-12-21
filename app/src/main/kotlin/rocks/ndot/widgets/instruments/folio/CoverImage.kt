@@ -180,14 +180,15 @@ fun CoverImage(
     onLongClick: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
-    val coverKey = book.customCoverPath ?: book.coverLocalPath
-    var loadedBitmap by remember(book.id, book.coverLocalPath, book.customCoverPath) {
+    val coverPath = book.customCoverPath ?: book.coverLocalPath
+    val coverKey = coverPath?.let { "$it:${book.updatedAtEpochMillis}" }
+    var loadedBitmap by remember(book.id, book.coverLocalPath, book.customCoverPath, book.updatedAtEpochMillis) {
         mutableStateOf<ImageBitmap?>(
             coverKey?.let { CoverImageCache.get(it) }
         )
     }
 
-    LaunchedEffect(book.id, book.coverLocalPath, book.customCoverPath) {
+    LaunchedEffect(book.id, book.coverLocalPath, book.customCoverPath, book.updatedAtEpochMillis) {
         val path = coverKey
         if (path.isNullOrEmpty()) {
             loadedBitmap = null

@@ -29,8 +29,8 @@ android {
         buildConfigField("String", "READING_APP_NAME", "\"Mezura\"")
         minSdk = 26
         targetSdk = 36
-        versionCode = 25
-        versionName = "1.0.24"
+        versionCode = 27
+        versionName = "1.0.26"
     }
 
     signingConfigs {

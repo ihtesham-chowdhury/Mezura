@@ -64,6 +64,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.zIndex
 
 import androidx.compose.ui.draw.clip
 
@@ -335,7 +336,7 @@ fun SlowReadBookcaseView(
         val safeRowW = (screenW - 16.dp).coerceAtLeast(240.dp)
 
         // Partition books into shelf rows based on architectural composition algorithm
-        val shelfRows = remember(books, layoutPreset, shelf1Figurine, shelf2Figurine, shelf1Layer, shelf2Layer, plaqueText, safeRowW, bookcaseRevision, bookcasePrefs.shelfHarmony, bookcasePrefs.leaningPair) {
+        val shelfRows = remember(books, layoutPreset, shelf1Figurine, shelf2Figurine, shelf1Layer, shelf2Layer, shelf1Slot, shelf2Slot, plaqueText, safeRowW, bookcaseRevision, bookcasePrefs.shelfHarmony, bookcasePrefs.leaningPair) {
             ShelfCompositionEngine.packShelves(
                 books = books,
                 behavior = layoutPreset,
@@ -346,7 +347,8 @@ fun SlowReadBookcaseView(
                 plaqueText = plaqueText,
                 maxRowWidthDp = safeRowW,
                 leaningPairEnabled = bookcasePrefs.leaningPair,
-                strictOrder = !bookcasePrefs.shelfHarmony
+                strictOrder = !bookcasePrefs.shelfHarmony,
+                shelf1Slot = shelf1Slot, shelf2Slot = shelf2Slot, galleryFullWidthDp = screenW
             )
         }
 
@@ -562,10 +564,10 @@ private fun BookcaseShelfRow(
 
     val bookcasePrefs = remember(bookcaseRevision) { AppPrefs.getBookcasePrefs(context) }
 
-    val ledgeHeight = if (isCoverGallery) 11.dp else 24.dp
-    val underShelfShadowDp = if (isCoverGallery) 14.dp else 16.dp
+    val ledgeHeight = if (isCoverGallery) galleryMetrics(width).ledge else 24.dp
+    val underShelfShadowDp = if (isCoverGallery) galleryMetrics(width).shadow else 16.dp
     val shelfLedgeTopOffset = ledgeHeight + underShelfShadowDp
-    val rowHeight = if (isCoverGallery) 173.dp else 200.dp
+    val rowHeight = if (isCoverGallery) galleryMetrics(width).pitch else 200.dp
 
     val isDarkWall = wallStyle == BookcaseWallStyle.DARK_OAK ||
 
@@ -692,24 +694,14 @@ private fun BookcaseShelfRow(
 
         // 3. Books Row Container (resting precisely on the top of the wooden ledge)
 
-        val inlineFigure = rowPlan.items.filterIsInstance<ShelfItemPlan.FigurineItem>().firstOrNull()
-            ?.takeIf { figurineLayer == FigurineLayerMode.BETWEEN_BOOKS && !isCoverGallery }
-        val horizontalPadding = if (isCoverGallery) 20.dp else 8.dp
-        val displayItems = rowPlan.items.filterNot { it is ShelfItemPlan.FigurineItem }.toMutableList()
-        if (inlineFigure != null) {
-            val index = when (figurineSlot) {
-                FigurineHorizontalSlot.LEFT_END -> 0
-                FigurineHorizontalSlot.MIDDLE -> displayItems.size / 2
-                FigurineHorizontalSlot.RIGHT_END -> displayItems.size
-            }
-            displayItems.add(index, inlineFigure)
-        }
+        val horizontalPadding = if (isCoverGallery) galleryMetrics(width).inset else 8.dp
+        val displayItems = rowPlan.items
 
         Row(
 
             modifier = Modifier
 
-                .fillMaxWidth()
+                .fillMaxWidth().zIndex(1f)
 
                 .padding(horizontal = horizontalPadding)
 
@@ -717,11 +709,7 @@ private fun BookcaseShelfRow(
 
                 .padding(bottom = shelfLedgeTopOffset),
 
-            horizontalArrangement = when {
-                inlineFigure != null && figurineSlot == FigurineHorizontalSlot.LEFT_END -> Arrangement.Start
-                inlineFigure != null && figurineSlot == FigurineHorizontalSlot.RIGHT_END -> Arrangement.End
-                else -> Arrangement.Center
-            },
+            horizontalArrangement = if (isCoverGallery) Arrangement.Start else Arrangement.Center,
 
             verticalAlignment = Alignment.Bottom
 
@@ -816,13 +804,13 @@ private fun BookcaseShelfRow(
 
                     is ShelfItemPlan.FigurineItem -> {
 
-                        if (!isCoverGallery && figurineLayer == FigurineLayerMode.BETWEEN_BOOKS) {
+                        if (!isCoverGallery) {
 
                             Box(
 
                                 modifier = Modifier
 
-                                    .size(item.widthDp, if (layoutPreset == BookcaseLayoutPreset.READING_ROOM) 76.dp else 84.dp)
+                                    .size(item.widthDp, 90.dp)
 
                                     .align(Alignment.Bottom)
 
@@ -838,13 +826,14 @@ private fun BookcaseShelfRow(
 
                                         type = item.type,
 
-                                        x = 0f,
+                                        x = (size.width - figureSpec(item.type).width.dp.toPx()) / 2f,
 
-                                        y = 0f,
+                                        y = size.height - figureSpec(item.type).height.dp.toPx() +
+                                            (shelfContactY(rowHeight.toPx(), underShelfShadowDp.toPx(), ledgeHeight.toPx(), figurineLayer == FigurineLayerMode.IN_FRONT_OF_BOOKS) - (rowHeight - shelfLedgeTopOffset).toPx()),
 
-                                        width = size.width,
+                                        width = (figureSpec(item.type).width).dp.toPx(),
 
-                                        height = size.height,
+                                        height = (figureSpec(item.type).height).dp.toPx(),
 
                                         showShadow = showShadows,
 
@@ -964,33 +953,7 @@ private fun BookcaseShelfRow(
 
         }
 
-        // 5. IN_FRONT_OF_BOOKS Figurine (Composed AFTER the wooden ledge so paws rest squarely on top plane)
-        if (!isCoverGallery && figurineType != BookcaseFigurineType.NONE && figurineLayer == FigurineLayerMode.IN_FRONT_OF_BOOKS) {
-
-            FigurineSlotView(
-
-                figurineType = figurineType,
-
-                slot = figurineSlot,
-                compact = layoutPreset == BookcaseLayoutPreset.READING_ROOM,
-
-                showShadows = showShadows,
-
-                flamePhase = flamePhase,
-
-                rowHeight = rowHeight,
-
-                ledgeHeight = ledgeHeight,
-
-                isDarkWall = isDarkWall,
-
-                onClick = onOpenStudio,
-
-                modifier = Modifier.fillMaxSize()
-
-            )
-
-        }
+        // Figures are painted in their planned slots with a shared shelf contact plane.
 
     }
 
@@ -1195,7 +1158,7 @@ private fun VerticalSpineItem(
 
     val density = LocalDensity.current
 
-    val spec = remember(book.id) { BookSpinePaletteExtractor.getSpineSpec(context, book) }
+    val spec = remember(book.id, book.updatedAtEpochMillis, book.customCoverPath, book.coverLocalPath) { BookSpinePaletteExtractor.getSpineSpec(context, book) }
 
     val isBengali = remember(book.title, book.author) { isBengaliText(book.title) || isBengaliText(book.author) }
 
@@ -1261,45 +1224,6 @@ private fun VerticalSpineItem(
             drawRect(Color(0x55000000), topLeft = Offset(0f, h - 1.dp.toPx()), size = Size(w, 1.dp.toPx()))
             drawLine(Color(0x40000000), Offset(0.5f, 0f), Offset(0.5f, h), strokeWidth = 1f)
             drawLine(Color(0x40000000), Offset(w - 0.5f, 0f), Offset(w - 0.5f, h), strokeWidth = 1f)
-
-            // 4. Page block: cream page edge strip on right for thick books
-            val spineWDp = w / density.density
-            if (book.totalPages >= 400 && spineWDp >= 26f) {
-                drawRect(
-                    color = Color(0xB3E5DEC9), // #E5DEC9 at 70% alpha
-                    topLeft = Offset(w - 1.dp.toPx(), 2.dp.toPx()),
-                    size = Size(1.dp.toPx(), h - 4.dp.toPx())
-                )
-            }
-
-            // 5. Head and Foot bands (2dp gilt rules at 8% and 92% of height with 1dp darker line beside each for spines >= 26dp)
-            val bandGold = spec.accentColor
-            val bandH = 2.dp.toPx()
-            val darkH = 1.dp.toPx()
-            if (spineWDp >= 26f) {
-                val topBandY = h * 0.08f
-                val botBandY = h * 0.92f
-
-                drawRect(bandGold.copy(alpha = 0.85f), topLeft = Offset(1.5f, topBandY), size = Size(w - 3f, bandH))
-                drawRect(Color(0x55000000), topLeft = Offset(1.5f, topBandY + bandH), size = Size(w - 3f, darkH))
-
-                drawRect(bandGold.copy(alpha = 0.85f), topLeft = Offset(1.5f, botBandY), size = Size(w - 3f, bandH))
-                drawRect(Color(0x55000000), topLeft = Offset(1.5f, botBandY - darkH), size = Size(w - 3f, darkH))
-            } else {
-                drawRect(bandGold.copy(alpha = 0.65f), topLeft = Offset(1.5f, h * 0.08f), size = Size(w - 3f, darkH))
-                drawRect(bandGold.copy(alpha = 0.65f), topLeft = Offset(1.5f, h * 0.92f), size = Size(w - 3f, darkH))
-            }
-
-            // Raised bands for thick collector editions (spines >= 30dp)
-            if (spineWDp >= 30f && (spec.bindingStyle == SpineBindingStyle.GILT_LEATHER || spec.numRibs > 0)) {
-                val ribPositions = listOf(0.20f, 0.40f, 0.60f, 0.80f)
-                val ribH = 2.dp.toPx()
-                ribPositions.forEach { pos ->
-                    val ry = h * pos
-                    drawLine(Color(0x40FFFFFF), Offset(1.5f, ry - ribH * 0.5f), Offset(w - 1.5f, ry - ribH * 0.5f), strokeWidth = 1.2f)
-                    drawLine(Color(0x60000000), Offset(1.5f, ry + ribH * 0.5f), Offset(w - 1.5f, ry + ribH * 0.5f), strokeWidth = 1.4f)
-                }
-            }
 
             // Ledge contact shadow (2dp tall, 55% black, 0dp gap from ledge)
             drawRect(
@@ -1452,14 +1376,14 @@ private fun FaceOutBookItem(
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
-    val spec = remember(book.id) { BookSpinePaletteExtractor.getSpineSpec(context, book) }
+    val spec = remember(book.id, book.updatedAtEpochMillis, book.customCoverPath, book.coverLocalPath) { BookSpinePaletteExtractor.getSpineSpec(context, book) }
 
     val slotW = slotWidth
-    val slotH = if (isCoverGallery) 127.dp else (slotWidth * 1.5f).coerceAtMost(145.dp)
+    val slotH = if (isCoverGallery) slotWidth * 1.5f else (slotWidth * 1.5f).coerceAtMost(145.dp)
 
-    var highResBitmap by remember(book.id) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var highResBitmap by remember(book.id, book.updatedAtEpochMillis, book.customCoverPath, book.coverLocalPath) { mutableStateOf<android.graphics.Bitmap?>(null) }
 
-    val cachedBmp = remember(book.id, slotW, slotH) {
+    val cachedBmp = remember(book.id, book.updatedAtEpochMillis, book.customCoverPath, book.coverLocalPath, slotW, slotH) {
         val dp = density.density
         CoverBitmapCache.getOrRequest(
             context = context,
@@ -1548,17 +1472,18 @@ private fun FaceOutBookItem(
 
                     // Step C: Crisp cover bitmap (high-res) or procedural fallback (NO blur fill!)
                     if (activeBmp != null) {
-                        val trim = (activeBmp.width * .02f).toInt()
-                        val sourceWidth = (activeBmp.width - 2 * trim).coerceAtLeast(1)
-                        val targetRatio = artRect.width / artRect.height
-                        val cropWidth = if (isCoverGallery) minOf(sourceWidth, (activeBmp.height * targetRatio).toInt().coerceAtLeast(1)) else sourceWidth
-                        val cropHeight = if (isCoverGallery) minOf(activeBmp.height, (cropWidth / targetRatio).toInt().coerceAtLeast(1)) else activeBmp.height
+                        val trim = if (isCoverGallery) 0 else (activeBmp.width * .02f).toInt()
+                        val cropWidth = (activeBmp.width - 2 * trim).coerceAtLeast(1)
+                        val cropHeight = activeBmp.height
+                        val scale = minOf(artRect.width / cropWidth, artRect.height / cropHeight)
+                        val dw = if (isCoverGallery) (cropWidth * scale).toInt().coerceAtLeast(1) else artRect.width.toInt()
+                        val dh = if (isCoverGallery) (cropHeight * scale).toInt().coerceAtLeast(1) else artRect.height.toInt()
                         drawImage(
                             image = activeBmp.asImageBitmap(),
-                            srcOffset = IntOffset((activeBmp.width - cropWidth) / 2, (activeBmp.height - cropHeight) / 2),
+                            srcOffset = IntOffset(trim, 0),
                             srcSize = IntSize(cropWidth, cropHeight),
-                            dstOffset = IntOffset(artRect.left.toInt(), artRect.top.toInt()),
-                            dstSize = IntSize(artRect.width.toInt(), artRect.height.toInt()),
+                            dstOffset = IntOffset((artRect.left + (artRect.width - dw) / 2).toInt(), (artRect.bottom - dh).toInt()),
+                            dstSize = IntSize(dw, dh),
                             filterQuality = androidx.compose.ui.graphics.FilterQuality.Medium
                         )
                     } else {
@@ -1665,7 +1590,7 @@ private fun HorizontalStackItem(
 
         books.forEachIndexed { idx, book ->
 
-            val spec = remember(book.id) { BookSpinePaletteExtractor.getSpineSpec(context, book) }
+            val spec = remember(book.id, book.updatedAtEpochMillis, book.customCoverPath, book.coverLocalPath) { BookSpinePaletteExtractor.getSpineSpec(context, book) }
 
             val isBengali = remember(book.title, book.author) { isBengaliText(book.title) || isBengaliText(book.author) }
 
@@ -1748,7 +1673,7 @@ private fun HorizontalStackItem(
 
                     // 1dp top specular highlight
 
-                    drawRect(Color(0x2EFFFFFF), topLeft = Offset.Zero, size = Size(w, 1.dp.toPx()))
+                    // The gradient supplies the top light without a hard white rule.
 
                     // 2.5dp contact drop shadow onto lower book
 
@@ -1909,15 +1834,15 @@ private fun LeaningPairItem(
 ) {
     Row(
         modifier = Modifier.width(slotWidth).height(154.dp)
-            .padding(start = if (leanLeft) 22.dp else 0.dp, end = if (leanLeft) 0.dp else 22.dp),
+            .padding(start = if (leanLeft) 16.dp else 0.dp, end = if (leanLeft) 0.dp else 16.dp),
         verticalAlignment = Alignment.Bottom,
         horizontalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         books.forEachIndexed { index, book ->
             Box(Modifier.graphicsLayer {
-                val angle = 8f + index * 1.5f
+                val angle = 5f
                 rotationZ = if (leanLeft) -angle else angle
-                transformOrigin = TransformOrigin(.5f, 1f)
+                transformOrigin = TransformOrigin(if (leanLeft) 0f else 1f, 1f)
             }) {
                 VerticalSpineItem(
                     book = book,

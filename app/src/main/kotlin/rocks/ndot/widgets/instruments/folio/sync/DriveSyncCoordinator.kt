@@ -123,8 +123,7 @@ object DriveSyncCoordinator {
             resolver.openOutputStream(uri, "wt")?.use { it.write(output) } ?: error("Cannot write shared document.")
             val verified = resolver.openInputStream(uri)?.use { it.readBytes() } ?: error("Cannot verify shared document.")
             check(verified.contentEquals(output)) { "The shared file changed during sync. Retry." }
-            BookStore.saveDeletedSessions(context, merged.deletedSessions)
-            BookStore.mergeRemoteSnapshot(context, books, merged.sessions, merged.tombstones)
+            BookStore.mergeRemoteSnapshot(context, books, merged.sessions, merged.tombstones, merged.deletedSessions)
             val summary = "Synced ${books.size} books and ${merged.sessions.size} reading sessions."
             prefs(context).edit().putString("last_status", summary).putLong("last_sync", System.currentTimeMillis()).apply()
             summary

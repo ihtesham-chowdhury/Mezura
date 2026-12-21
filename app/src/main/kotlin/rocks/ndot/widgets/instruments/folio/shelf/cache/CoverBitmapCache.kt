@@ -62,7 +62,7 @@ object CoverBitmapCache {
         onLoaded: (Bitmap) -> Unit
     ): Bitmap? {
         val targetPx = min(900, max(targetWidthPx, targetHeightPx) * 2)
-        val key = makeKey(book.id, targetPx)
+        val key = makeKey(book.id, targetPx, "${book.customCoverPath ?: book.coverLocalPath}:${book.updatedAtEpochMillis}")
 
         val cached = lru.get(key)
         if (cached != null && !cached.isRecycled) {

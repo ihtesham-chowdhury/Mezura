@@ -47,17 +47,17 @@ class CoverBookshelfMoonTest {
             val covers = row.items.filterIsInstance<ShelfItemPlan.FaceOutCover>()
             assertEquals("Row $i must contain exactly 3 covers", 3, covers.size)
 
-            // Equal width verification: (360 - 2*12 - 4*16) / 3 = 272 / 3 = 90.6667dp
-            val expectedCoverW = (360f - 24f - 64f) / 3f
+            // Gallery uses a proportional margin and gutter within the full viewport.
+            val expectedCoverW = (360f - 2 * 360f * .046f - 2 * 360f * .045f) / 3f
             for (cover in covers) {
                 assertEquals(expectedCoverW, cover.widthDp.value, 0.01f)
             }
 
-            // Gutter between covers must be 16dp
+            // Gutter follows the viewport width.
             val spacers = row.items.filterIsInstance<ShelfItemPlan.OrganicSpacer>()
             assertEquals("Row $i must have 2 spacers between 3 covers", 2, spacers.size)
             for (spacer in spacers) {
-                assertEquals(16.dp, spacer.widthDp)
+                assertEquals(16.2f, spacer.widthDp.value, .01f)
             }
         }
 

@@ -179,6 +179,7 @@ object BookStore {
         }
     }
 
+    @Synchronized
     fun loadAll(context: Context): List<BookItem> {
         val file = File(context.filesDir, FILE_NAME)
         if (!file.exists()) {
@@ -244,22 +245,12 @@ object BookStore {
                     }
                 )
             }
-            val onlyOldSeeds = list.isNotEmpty() && list.all { it.id in listOf("seed-1", "seed-2", "seed-3", "seed-4", "seed-5", "seed-6") }
-            if (!rocks.ndot.widgets.BuildConfig.IS_PAGE_TRACE && (list.isEmpty() || onlyOldSeeds)) {
-                val defaults = defaultSeedBooks(context)
-                saveAll(context, defaults)
-                cachedBooks = defaults
-                _booksFlow.value = defaults
-                defaults
-            } else {
-                cachedBooks = list
-                _booksFlow.value = list
-                list
-            }
-        } catch (_: Exception) {
-            val defaults = defaultSeedBooks(context)
-            _booksFlow.value = defaults
-            defaults
+            cachedBooks = list
+            _booksFlow.value = list
+            list
+        } catch (e: Exception) {
+            android.util.Log.e("BookStore", "Cannot read library", e)
+            cachedBooks.orEmpty()
         }
     }
 
@@ -279,12 +270,11 @@ object BookStore {
         return getActiveHeroBook(books) ?: books.firstOrNull { !it.isCompletedBook } ?: books.firstOrNull()
     }
 
+    @Synchronized
     fun saveAll(context: Context, books: List<BookItem>) {
         try {
             val file = File(context.filesDir, FILE_NAME)
-            val obj = if (file.exists()) {
-                runCatching { JSONObject(file.readText()) }.getOrDefault(JSONObject())
-            } else JSONObject()
+            val obj = FolioStoreIo.read(context)
 
             val arr = JSONArray()
             books.forEach { b ->
@@ -316,13 +306,15 @@ object BookStore {
             }
             obj.put("completionSchema", 1)
             obj.put("books", arr)
-            file.writeText(obj.toString())
+            FolioStoreIo.write(context, obj)
             cachedBooks = books
             _booksFlow.value = books
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            throw IllegalStateException("Cannot save library", e)
         }
     }
 
+    @Synchronized
     fun upsertBook(context: Context, book: BookItem) {
         val maxLimit = if (book.trackMode == BookTrackMode.PERCENTAGE) 100 else book.totalPages
         val sanitized = book.copy(currentPage = book.currentPage.coerceIn(0, maxLimit), updatedAtEpochMillis = System.currentTimeMillis())
@@ -336,6 +328,7 @@ object BookStore {
         saveAll(context, books)
     }
 
+    @Synchronized
     fun updateBookShelfPosture(context: Context, bookId: String, posture: BookShelfPosture): BookItem? {
         val books = loadAll(context).toMutableList()
         val index = books.indexOfFirst { it.id == bookId }
@@ -346,6 +339,7 @@ object BookStore {
         return updated
     }
 
+    @Synchronized
     fun updatePage(context: Context, bookId: String, newPage: Int) {
         val books = loadAll(context).toMutableList()
         val index = books.indexOfFirst { it.id == bookId }
@@ -374,6 +368,7 @@ object BookStore {
         context.getSharedPreferences("reading_pending_focus", Context.MODE_PRIVATE).edit().putLong(bookId, seconds).apply()
     }
 
+    @Synchronized
     fun commitReadingSession(
         context: Context,
         bookId: String,
@@ -434,6 +429,7 @@ object BookStore {
         return updated
     }
 
+    @Synchronized
     fun deleteBook(context: Context, bookId: String) {
         val tombstones = loadTombstones(context).associateBy { it.bookId }.toMutableMap()
         tombstones[bookId] = DeletedBookTombstone(bookId, System.currentTimeMillis())
@@ -452,156 +448,86 @@ object BookStore {
     } catch (_: Exception) { emptyList() }
 
     private fun saveTombstones(context: Context, tombstones: List<DeletedBookTombstone>) {
-        runCatching {
+        run {
             val file = File(context.filesDir, FILE_NAME)
             val root = if (file.exists()) JSONObject(file.readText()) else JSONObject()
             root.put("deletedBookTombstones", JSONArray().apply {
                 tombstones.forEach { put(JSONObject().put("bookId", it.bookId).put("deletedAtEpochMillis", it.deletedAtEpochMillis)) }
             })
-            file.writeText(root.toString())
+            FolioStoreIo.write(context, root)
         }
     }
 
-    fun mergeRemoteSnapshot(
-        context: Context,
-        mergedBooks: List<BookItem>,
-        mergedSessions: List<ReadingSessionLog>,
-        mergedTombstones: List<DeletedBookTombstone>
-    ) {
-        val deletedAt = mergedTombstones.associate { it.bookId to it.deletedAtEpochMillis }
-        val liveBooks = mergedBooks.filter { (deletedAt[it.id] ?: Long.MIN_VALUE) < it.updatedAtEpochMillis }
-        val ids = liveBooks.mapTo(HashSet()) { it.id }
-        saveAll(context, liveBooks)
-        saveSessions(context, mergedSessions.filter { it.bookId in ids })
-        saveTombstones(context, mergedTombstones)
+    @Synchronized
+    fun mergeRemoteSnapshot(context: Context, mergedBooks: List<BookItem>,
+        mergedSessions: List<ReadingSessionLog>, mergedTombstones: List<DeletedBookTombstone>,
+        deletedSessions: Map<String, Long> = emptyMap()) {
+        val local = rocks.ndot.widgets.instruments.folio.sync.SyncLibraryPayload(
+            sourceAppId = rocks.ndot.widgets.BuildConfig.APPLICATION_ID, books = loadAll(context),
+            sessions = loadSessions(context), tombstones = loadTombstones(context),
+            deletedSessions = loadDeletedSessions(context))
+        val incoming = local.copy(books = mergedBooks, sessions = mergedSessions,
+            tombstones = mergedTombstones, deletedSessions = deletedSessions)
+        val merged = rocks.ndot.widgets.instruments.folio.sync.LibraryMergeEngine.merge(local, incoming)
+        saveAll(context, merged.books)
+        writeSessionState(context, merged.sessions, merged.deletedSessions)
+        saveTombstones(context, merged.tombstones)
     }
 
+    @Synchronized
     fun loadSessions(context: Context): List<ReadingSessionLog> {
-        val file = File(context.filesDir, FILE_NAME)
-        if (!file.exists()) return defaultSeedSessions()
-        return try {
-            val obj = JSONObject(file.readText())
-            val arr = obj.optJSONArray("sessions") ?: return defaultSeedSessions()
-            val list = mutableListOf<ReadingSessionLog>()
-            for (i in 0 until arr.length()) {
-                val s = arr.getJSONObject(i)
-                val durMin = s.optInt("durationMinutes", 0)
-                val durSec = s.optLong("durationSeconds", durMin * 60L)
-                list.add(
-                    ReadingSessionLog(
-                        id = s.optString("id", UUID.randomUUID().toString()),
-                        bookId = s.optString("bookId", ""),
-                        timestampMillis = s.optLong("timestampMillis", System.currentTimeMillis()),
-                        startPage = s.optInt("startPage", 0),
-                        endPage = s.optInt("endPage", 0),
-                        pagesRead = s.optInt("pagesRead", 0),
-                        durationMinutes = durMin,
-                        durationSeconds = durSec,
-                        note = s.optString("note", ""),
-                        manuallyLogged = s.optBoolean("manuallyLogged", false),
-                        updatedAtEpochMillis = s.optLong("updatedAtEpochMillis", 0L),
-                        source = s.optString("source", if (s.optBoolean("manuallyLogged")) "Manual" else "Legacy"),
-                    )
-                )
-            }
-            if (list.isEmpty() && !rocks.ndot.widgets.BuildConfig.IS_PAGE_TRACE) {
-                val defaults = defaultSeedSessions()
-                saveSessions(context, defaults)
-                _sessionsFlow.value = defaults
-                defaults
-            } else {
-                cachedSessions = list
-                _sessionsFlow.value = list
-                list
-            }
-        } catch (_: Exception) {
-            defaultSeedSessions()
+        val root = try { FolioStoreIo.read(context) } catch (e: Exception) {
+            android.util.Log.e("BookStore", "Cannot read reading sessions", e)
+            return cachedSessions.orEmpty()
         }
+        val arr = root.optJSONArray("sessions")
+        var migrated = false
+        val list = mutableListOf<ReadingSessionLog>()
+        if (arr != null) for (i in 0 until arr.length()) {
+            val s = arr.getJSONObject(i)
+            val id = s.optString("id").takeIf { it.isNotBlank() && it != "null" } ?: UUID.randomUUID().toString().also {
+                s.put("id", it); migrated = true
+            }
+            val minutes = s.optInt("durationMinutes", 0)
+            list.add(ReadingSessionLog(id = id, bookId = s.optString("bookId", ""),
+                timestampMillis = s.optLong("timestampMillis", 0L), startPage = s.optInt("startPage", 0),
+                endPage = s.optInt("endPage", 0), pagesRead = s.optInt("pagesRead", 0),
+                durationMinutes = minutes, durationSeconds = s.optLong("durationSeconds", minutes * 60L),
+                note = s.optString("note", ""), manuallyLogged = s.optBoolean("manuallyLogged", false),
+                updatedAtEpochMillis = s.optLong("updatedAtEpochMillis", 0L),
+                source = s.optString("source", if (s.optBoolean("manuallyLogged")) "Manual" else "Legacy")))
+        }
+        if (migrated) FolioStoreIo.write(context, root)
+        cachedSessions = list
+        _sessionsFlow.value = list
+        return list
     }
 
-    private fun defaultSeedSessions(): List<ReadingSessionLog> {
-        if (rocks.ndot.widgets.BuildConfig.IS_PAGE_TRACE) return emptyList()
-        val now = System.currentTimeMillis()
-        val dayMs = 86_400_000L
-        return listOf(
-            ReadingSessionLog(
-                id = "seed-session-1",
-                bookId = "seed-atomic-habits",
-                timestampMillis = now - 11L * dayMs,
-                startPage = 0,
-                endPage = 35,
-                pagesRead = 35,
-                durationMinutes = 45,
-                durationSeconds = 45 * 60L,
-                manuallyLogged = true
-            ),
-            ReadingSessionLog(
-                id = "seed-session-2",
-                bookId = "seed-atomic-habits",
-                timestampMillis = now - 7L * dayMs,
-                startPage = 35,
-                endPage = 72,
-                pagesRead = 37,
-                durationMinutes = 48,
-                durationSeconds = 48 * 60L,
-                manuallyLogged = true
-            ),
-            ReadingSessionLog(
-                id = "seed-session-3",
-                bookId = "seed-atomic-habits",
-                timestampMillis = now - 4L * dayMs,
-                startPage = 72,
-                endPage = 110,
-                pagesRead = 38,
-                durationMinutes = 50,
-                durationSeconds = 50 * 60L,
-                manuallyLogged = true
-            ),
-            ReadingSessionLog(
-                id = "seed-session-4",
-                bookId = "seed-atomic-habits",
-                timestampMillis = now - 1L * dayMs,
-                startPage = 110,
-                endPage = 142,
-                pagesRead = 32,
-                durationMinutes = 40,
-                durationSeconds = 40 * 60L,
-                manuallyLogged = true
-            )
-        )
-    }
-
+    @Synchronized
     fun saveSessions(context: Context, sessions: List<ReadingSessionLog>) {
-        try {
-            val file = File(context.filesDir, FILE_NAME)
-            val obj = if (file.exists()) runCatching { JSONObject(file.readText()) }.getOrDefault(JSONObject()) else JSONObject()
-            val arr = JSONArray()
-            sessions.forEach { s ->
-                arr.put(
-                    JSONObject().apply {
-                        put("id", s.id)
-                        put("bookId", s.bookId)
-                        put("timestampMillis", s.timestampMillis)
-                        put("startPage", s.startPage)
-                        put("endPage", s.endPage)
-                        put("pagesRead", s.pagesRead)
-                        put("durationMinutes", s.durationMinutes)
-                        put("durationSeconds", s.durationSeconds)
-                        put("note", s.note)
-                        put("manuallyLogged", s.manuallyLogged)
-                        put("updatedAtEpochMillis", s.updatedAtEpochMillis)
-                        put("source", s.source)
-                    }
-                )
-            }
-            obj.put("sessions", arr)
-            file.writeText(obj.toString())
-            cachedSessions = sessions
-            _sessionsFlow.value = sessions
-        } catch (_: Exception) {
-        }
+        writeSessionState(context, sessions, loadDeletedSessions(context))
     }
 
+    private fun writeSessionState(context: Context, sessions: List<ReadingSessionLog>, deleted: Map<String, Long>) {
+        val root = FolioStoreIo.read(context)
+        val arr = JSONArray()
+        sessions.forEach { s ->
+            arr.put(JSONObject().apply {
+                put("id", s.id); put("bookId", s.bookId); put("timestampMillis", s.timestampMillis)
+                put("startPage", s.startPage); put("endPage", s.endPage); put("pagesRead", s.pagesRead)
+                put("durationMinutes", s.durationMinutes); put("durationSeconds", s.durationSeconds)
+                put("note", s.note); put("manuallyLogged", s.manuallyLogged)
+                put("updatedAtEpochMillis", s.updatedAtEpochMillis); put("source", s.source)
+            })
+        }
+        root.put("sessions", arr)
+        root.put("deletedSessions", JSONObject().apply { deleted.forEach { (id, time) -> put(id, time) } })
+        FolioStoreIo.write(context, root)
+        cachedSessions = sessions
+        _sessionsFlow.value = sessions
+    }
+
+    @Synchronized
     fun addSession(context: Context, session: ReadingSessionLog) {
         val sessions = loadSessions(context).toMutableList()
         sessions.add(0, session)
@@ -610,38 +536,40 @@ object BookStore {
         updatePage(context, session.bookId, session.endPage)
     }
 
+    @Synchronized
     fun saveHistorySession(context: Context, session: ReadingSessionLog) {
         val sessions = loadSessions(context).toMutableList()
-        if (loadAll(context).none { it.id == session.bookId }) return
+        check(loadAll(context).any { it.id == session.bookId }) { "This book is no longer in the library." }
+        val deleted = loadDeletedSessions(context).toMutableMap()
         val idx = sessions.indexOfFirst { it.id == session.id }
-        val updated = session.copy(updatedAtEpochMillis = System.currentTimeMillis())
+        val revision = maxOf(System.currentTimeMillis(), (deleted[session.id] ?: -1L) + 1,
+            (sessions.getOrNull(idx)?.updatedAtEpochMillis ?: -1L) + 1)
+        val updated = session.copy(updatedAtEpochMillis = revision)
         if (idx >= 0) sessions[idx] = updated else sessions.add(updated)
-        saveSessions(context, sessions)
+        deleted.remove(session.id)
+        writeSessionState(context, sessions, deleted)
         rocks.ndot.widgets.instruments.folio.sync.DriveSyncCoordinator.requestSync(context)
     }
 
     fun updateSession(context: Context, session: ReadingSessionLog) = saveHistorySession(context, session)
 
-    fun loadDeletedSessions(context: Context): Map<String, Long> = runCatching {
-        val file = File(context.filesDir, FILE_NAME)
-        val obj = JSONObject(file.readText()).optJSONObject("deletedSessions") ?: return@runCatching emptyMap()
-        buildMap { obj.keys().forEach { key -> put(key, obj.optLong(key)) } }
-    }.getOrDefault(emptyMap())
-
-    fun saveDeletedSessions(context: Context, values: Map<String, Long>) {
-        val file = File(context.filesDir, FILE_NAME)
-        val obj = if (file.exists()) JSONObject(file.readText()) else JSONObject()
-        obj.put("deletedSessions", JSONObject().apply { values.forEach { (id, time) -> put(id, time) } })
-        val tmp = File(context.filesDir, "$FILE_NAME.tmp")
-        tmp.writeText(obj.toString())
-        check(tmp.renameTo(file)) { "Cannot save session deletions" }
+    fun loadDeletedSessions(context: Context): Map<String, Long> {
+        val obj = FolioStoreIo.read(context).optJSONObject("deletedSessions") ?: return emptyMap()
+        return buildMap { obj.keys().forEach { key -> put(key, obj.optLong(key)) } }
     }
 
+    @Synchronized
+    fun saveDeletedSessions(context: Context, values: Map<String, Long>) {
+        writeSessionState(context, loadSessions(context), values)
+    }
+
+    @Synchronized
     fun deleteSession(context: Context, sessionId: String) {
+        val sessions = loadSessions(context)
         val deleted = loadDeletedSessions(context).toMutableMap()
-        deleted[sessionId] = System.currentTimeMillis()
-        saveDeletedSessions(context, deleted)
-        saveSessions(context, loadSessions(context).filter { it.id != sessionId })
+        val current = sessions.firstOrNull { it.id == sessionId }
+        deleted[sessionId] = maxOf(System.currentTimeMillis(), (current?.updatedAtEpochMillis ?: 0L) + 1)
+        writeSessionState(context, sessions.filter { it.id != sessionId }, deleted)
         rocks.ndot.widgets.instruments.folio.sync.DriveSyncCoordinator.requestSync(context)
     }
 

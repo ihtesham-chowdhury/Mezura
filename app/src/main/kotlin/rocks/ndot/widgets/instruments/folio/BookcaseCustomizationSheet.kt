@@ -212,6 +212,7 @@ fun BookcaseCustomizationSheet(
             val previewLedgeHeight = if (isCoverGallery) 12.dp else 22.dp
             val previewBottomPad = if (isCoverGallery) 12.dp else 22.dp
 
+            if (isCoverGallery) GalleryShelfPreview(currentWall, currentLedge, showShadows) else {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -296,18 +297,6 @@ fun BookcaseCustomizationSheet(
                     }
                 }
 
-                if (!isCoverGallery && shelf1Fig != BookcaseFigurineType.NONE) {
-                    val figureAlignment = when (shelf1Slot) {
-                        FigurineHorizontalSlot.LEFT_END -> Alignment.BottomStart
-                        FigurineHorizontalSlot.MIDDLE -> Alignment.BottomCenter
-                        FigurineHorizontalSlot.RIGHT_END -> Alignment.BottomEnd
-                    }
-                    Canvas(Modifier.align(figureAlignment).padding(horizontal = 7.dp)
-                        .padding(bottom = previewBottomPad).size(38.dp, 58.dp)) {
-                        BookcaseFigurinesRenderer.drawFigurine(this, shelf1Fig, 0f, 0f, size.width, size.height, showShadows, context = context)
-                    }
-                }
-
                 // Live Wooden Ledge & Plaque Canvas
                 Canvas(
                     modifier = Modifier
@@ -327,6 +316,7 @@ fun BookcaseCustomizationSheet(
                 }
             }
 
+            }
             Spacer(Modifier.height(14.dp))
 
             // 4 Segmented Tabs
@@ -577,221 +567,21 @@ fun BookcaseCustomizationSheet(
                     }
                 }
 
-                1 -> { // FIGURES Tab (True Canvas Rendered Previews!)
-                    BasicText(
-                        "SHELF 1 OBJECT (TOP SHELF ACCENT)",
-                        style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 10.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
-                    )
-                    Spacer(Modifier.height(10.dp))
-
-                    val allFigurines = listOf(
-                        BookcaseFigurineType.NONE to "None",
-                        BookcaseFigurineType.CALICO_CAT to "Cat",
-                        BookcaseFigurineType.PILLAR_CANDLE to "Candle",
-                        BookcaseFigurineType.BRASS_HOURGLASS to "Hourglass",
-                        BookcaseFigurineType.POCKET_WATCH to "Clock",
-                        BookcaseFigurineType.BANKERS_LAMP to "Lamp",
-                        BookcaseFigurineType.OWL_BOOKENDS to "Owl",
-                        BookcaseFigurineType.POTTED_POTHOS to "Plant"
-                    )
-
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        listOf(allFigurines.take(4), allFigurines.drop(4)).forEach { rowItems ->
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                                rowItems.forEach { (fig, label) ->
-                                    val isSel = shelf1Fig == fig
-                                    val springBorderAlpha by animateFloatAsState(
-                                        targetValue = if (isSel) 1f else 0f,
-                                        animationSpec = spring(dampingRatio = 0.72f, stiffness = 500f)
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(if (isSel) Color(0xFF1B1C20) else Ink.SURFACE_2)
-                                            .border(
-                                                width = if (isSel) 1.25.dp else 1.dp,
-                                                color = if (isSel) Ink.BRASS.copy(alpha = springBorderAlpha.coerceAtLeast(0.3f)) else Ink.HAIRLINE_V4,
-                                                shape = RoundedCornerShape(8.dp)
-                                            )
-                                            .clickable {
-                                                shelf1Fig = fig
-                                                emitUpdate(s1Fig = fig)
-                                                Feedback.tick(context)
-                                            }
-                                            .semantics { contentDescription = "Shelf 1 figure $label, ${if (isSel) "selected" else "not selected"}" }
-                                            .padding(vertical = 6.dp, horizontal = 2.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                            if (fig != BookcaseFigurineType.NONE) {
-                                                Box(modifier = Modifier.size(28.dp, 36.dp)) {
-                                                    Canvas(modifier = Modifier.fillMaxSize()) {
-                                                        BookcaseFigurinesRenderer.drawFigurine(
-                                                            this, fig, 0f, 0f, size.width, size.height, showShadows, context = context
-                                                        )
-                                                    }
-                                                }
-                                                Spacer(Modifier.height(4.dp))
-                                            } else {
-                                                Box(
-                                                    modifier = Modifier.size(28.dp, 36.dp),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    BasicText("—", style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 14.sp))
-                                                }
-                                                Spacer(Modifier.height(4.dp))
-                                            }
-                                            BasicText(
-                                                text = label,
-                                                style = TextStyle(
-                                                    color = if (isSel) Ink.BRASS else Ink.TEXT_WARM,
-                                                    fontSize = 9.sp,
-                                                    fontFamily = Fonts.mono,
-                                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal
-                                                )
-                                            )
-                                        }
-                                    }
-                                }
-                                if (rowItems.size < 4) {
-                                    for (k in 0 until (4 - rowItems.size)) {
-                                        Spacer(Modifier.weight(1f))
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Spacer(Modifier.height(16.dp))
-
-                    BasicText(
-                        "SHELF 2 OBJECT (LOWER SHELF ACCENT)",
-                        style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 10.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
-                    )
-                    Spacer(Modifier.height(10.dp))
-
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        listOf(allFigurines.take(4), allFigurines.drop(4)).forEach { rowItems ->
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                                rowItems.forEach { (fig, label) ->
-                                    val isSel = shelf2Fig == fig
-                                    val springBorderAlpha by animateFloatAsState(
-                                        targetValue = if (isSel) 1f else 0f,
-                                        animationSpec = spring(dampingRatio = 0.72f, stiffness = 500f)
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(if (isSel) Color(0xFF1B1C20) else Ink.SURFACE_2)
-                                            .border(
-                                                width = if (isSel) 1.25.dp else 1.dp,
-                                                color = if (isSel) Ink.BRASS.copy(alpha = springBorderAlpha.coerceAtLeast(0.3f)) else Ink.HAIRLINE_V4,
-                                                shape = RoundedCornerShape(8.dp)
-                                            )
-                                            .clickable {
-                                                shelf2Fig = fig
-                                                emitUpdate(s2Fig = fig)
-                                                Feedback.tick(context)
-                                            }
-                                            .semantics { contentDescription = "Shelf 2 figure $label, ${if (isSel) "selected" else "not selected"}" }
-                                            .padding(vertical = 6.dp, horizontal = 2.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                            if (fig != BookcaseFigurineType.NONE) {
-                                                Box(modifier = Modifier.size(28.dp, 36.dp)) {
-                                                    Canvas(modifier = Modifier.fillMaxSize()) {
-                                                        BookcaseFigurinesRenderer.drawFigurine(
-                                                            this, fig, 0f, 0f, size.width, size.height, showShadows, context = context
-                                                        )
-                                                    }
-                                                }
-                                                Spacer(Modifier.height(4.dp))
-                                            } else {
-                                                Box(
-                                                    modifier = Modifier.size(28.dp, 36.dp),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    BasicText("—", style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 14.sp))
-                                                }
-                                                Spacer(Modifier.height(4.dp))
-                                            }
-                                            BasicText(
-                                                text = label,
-                                                style = TextStyle(
-                                                    color = if (isSel) Ink.BRASS else Ink.TEXT_WARM,
-                                                    fontSize = 9.sp,
-                                                    fontFamily = Fonts.mono,
-                                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal
-                                                )
-                                            )
-                                        }
-                                    }
-                                }
-                                if (rowItems.size < 4) {
-                                    for (k in 0 until (4 - rowItems.size)) {
-                                        Spacer(Modifier.weight(1f))
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Spacer(Modifier.height(16.dp))
-
-                    BasicText(
-                        "OBJECT DEPTH LAYERING",
-                        style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 10.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
-                    )
-                    Spacer(Modifier.height(10.dp))
-
-                    NdotSegmented(
-                        options = listOf("Between", "In front"),
-                        selectedIndex = when (shelf1Layer) {
-                            FigurineLayerMode.BETWEEN_BOOKS -> 0
-                            FigurineLayerMode.IN_FRONT_OF_BOOKS -> 1
+                1 -> {
+                    FigureControls(shelf1Fig, shelf2Fig, shelf1Layer, shelf2Layer, shelf1Slot, shelf2Slot,
+                        currentLedge, isCoverGallery, showShadows,
+                        onFigure = { i, f ->
+                            if (i == 0) { shelf1Fig = f; emitUpdate(s1Fig = f) }
+                            else { shelf2Fig = f; emitUpdate(s2Fig = f) }
                         },
-                        onSelect = {
-                            val mode = when (it) {
-                                1 -> FigurineLayerMode.IN_FRONT_OF_BOOKS
-                                else -> FigurineLayerMode.BETWEEN_BOOKS
-                            }
-                            shelf1Layer = mode
-                            shelf2Layer = mode
-                            emitUpdate(s1Layer = mode, s2Layer = mode)
-                            Feedback.tick(context)
-                        }
-                    )
-
-                    Spacer(Modifier.height(16.dp))
-
-                    BasicText(
-                        "FIGURE HORIZONTAL SLOT",
-                        style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 10.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
-                    )
-                    Spacer(Modifier.height(10.dp))
-
-                    NdotSegmented(
-                        options = listOf("Left", "Middle", "Right"),
-                        selectedIndex = when (shelf1Slot) {
-                            FigurineHorizontalSlot.LEFT_END -> 0
-                            FigurineHorizontalSlot.MIDDLE -> 1
-                            FigurineHorizontalSlot.RIGHT_END -> 2
+                        onLayer = { i, l ->
+                            if (i == 0) { shelf1Layer = l; emitUpdate(s1Layer = l) }
+                            else { shelf2Layer = l; emitUpdate(s2Layer = l) }
                         },
-                        onSelect = {
-                            val slot = when (it) {
-                                0 -> FigurineHorizontalSlot.LEFT_END
-                                1 -> FigurineHorizontalSlot.MIDDLE
-                                else -> FigurineHorizontalSlot.RIGHT_END
-                            }
-                            shelf1Slot = slot
-                            shelf2Slot = slot
-                            emitUpdate(s1Slot = slot, s2Slot = slot)
-                            Feedback.tick(context)
-                        }
-                    )
+                        onSlot = { i, p ->
+                            if (i == 0) { shelf1Slot = p; emitUpdate(s1Slot = p) }
+                            else { shelf2Slot = p; emitUpdate(s2Slot = p) }
+                        })
                 }
 
                 2 -> { // LAYOUT Tab (Density, Leaning Pair, Align Tops, Plaque, Captions)

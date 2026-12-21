@@ -162,12 +162,15 @@ object ShelfCompositionEngine {
         plaqueText: String = "",
         maxRowWidthDp: Dp = 370.dp,
         leaningPairEnabled: Boolean = true,
-        strictOrder: Boolean = false
+        strictOrder: Boolean = false,
+        shelf1Slot: FigurineHorizontalSlot = FigurineHorizontalSlot.RIGHT_END,
+        shelf2Slot: FigurineHorizontalSlot = FigurineHorizontalSlot.LEFT_END,
+        galleryFullWidthDp: Dp = maxRowWidthDp
     ): List<ShelfRowPlan> {
         if (books.isEmpty()) return emptyList()
 
         if (behavior == BookcaseLayoutPreset.COVER_GALLERY) {
-            return packCoverGalleryShelves(books, shelf1Figurine, shelf2Figurine, plaqueText, maxRowWidthDp)
+            return packCoverGalleryShelves(books, shelf1Figurine, shelf2Figurine, plaqueText, galleryFullWidthDp)
         }
 
         if (strictOrder || behavior in listOf(BookcaseLayoutPreset.READING_ROOM, BookcaseLayoutPreset.SPINE_COLLECTION,
@@ -176,6 +179,7 @@ object ShelfCompositionEngine {
                 group.sortedBy { it.shelfPosture != BookShelfPosture.SPINE_VERTICAL }
             }
             return packOrderedShelves(sequence, behavior, listOf(shelf1Figurine to shelf1Layer, shelf2Figurine to shelf2Layer), plaqueText, maxRowWidthDp, leaningPairEnabled)
+                .map { positionFigure(it, if (it.shelfIndex == 0) shelf1Slot else shelf2Slot) }
         }
 
         val plans = mutableListOf<ShelfRowPlan>()
@@ -247,12 +251,12 @@ object ShelfCompositionEngine {
                 remaining = remaining,
                 seed = seed,
                 shelfFigurine = shelfFigurine,
-                shelfLayer = shelfLayer,
+                shelfLayer = FigurineLayerMode.BETWEEN_BOOKS,
                 hasPlaque = showPlaque,
                 maxRowWidthDp = maxRowWidthDp
             )
 
-            plans.add(plan)
+            plans.add(positionFigure(plan, if (shelfIdx == 0) shelf1Slot else shelf2Slot))
             shelfIdx++
         }
 
@@ -272,10 +276,10 @@ object ShelfCompositionEngine {
             val row = size
             val items = mutableListOf<ShelfItemPlan>()
             val figure = figures.getOrNull(row)?.takeIf {
-                it.second == FigurineLayerMode.BETWEEN_BOOKS && it.first != BookcaseFigurineType.NONE
+                it.first != BookcaseFigurineType.NONE
             }?.first
             val rowStart = cursor
-            val figureWidth = if (preset == BookcaseLayoutPreset.READING_ROOM) 49.dp else 55.dp
+            val figureWidth = figure?.let { figureSpec(it).footprint } ?: 0.dp
             var used = if (figure != null) figureWidth.value else 0f
             val lean = leaningPairEnabled && preset == BookcaseLayoutPreset.READING_ROOM && row % 3 != 2
             val available = width.value - (if (lean) 23f else 0f)
@@ -286,7 +290,7 @@ object ShelfCompositionEngine {
                 val preferCover = !spineOnly && when (book.shelfPosture) {
                     BookShelfPosture.FRONT_COVER -> true
                     BookShelfPosture.AUTO -> when (preset) {
-                        BookcaseLayoutPreset.READING_ROOM -> if (lean && row % 2 == 0) position in 2..4 else position in 0..2
+                        BookcaseLayoutPreset.READING_ROOM -> if (lean) position == 0 else position in 0..2
                         BookcaseLayoutPreset.COLLECTED_LIBRARY -> position == 3
                         BookcaseLayoutPreset.MINIMAL_DISPLAY -> when (row % 4) {
                             0 -> position == 1
@@ -300,13 +304,13 @@ object ShelfCompositionEngine {
                 }
                 val preferStack = !spineOnly && (book.shelfPosture == BookShelfPosture.HORIZONTAL_STACK ||
                     (book.shelfPosture == BookShelfPosture.AUTO && (
-                        (preset == BookcaseLayoutPreset.STACKS_AND_VOLUMES && position == 2) ||
+                        (preset == BookcaseLayoutPreset.STACKS_AND_VOLUMES && position == 1 + Math.floorMod(books[rowStart].id.hashCode() + row * 7, 4)) ||
                         (preset == BookcaseLayoutPreset.MINIMAL_DISPLAY && row % 4 == 1 && position == 2))))
-                val gap = if (position == 0) 0f else if (spineOnly && position % 5 != 0) 1f else 3f
+                val gap = if (position == 0) 0f else if (spineOnly && position % 5 != 0) 2.5f else if (spineOnly) 5f else 3f
                 val room = available - used - gap
                 val coverWidth = (width.value * .22f).coerceIn(60f, 88f)
                 val candidates = if (preferStack && room >= 114f) {
-                    val target = if (row % 2 == 0) 4 else 3
+                    val target = if (Math.floorMod(books[cursor].id.hashCode() + row, 2) == 0) 4 else 3
                     books.subList(cursor, minOf(cursor + target, books.size)).takeWhile {
                         it === book || it.shelfPosture == BookShelfPosture.AUTO || it.shelfPosture == BookShelfPosture.HORIZONTAL_STACK
                     }
@@ -330,25 +334,33 @@ object ShelfCompositionEngine {
             }
 
             if (lean) {
-                val pairs = (0 until items.size - 2).filter { index ->
+                val leanLeft = row % 2 != 0
+                // Require an upright spine on the side toward which the pair tilts.
+                val pairs = (0 until items.size - 4).filter { index ->
                     items[index] is ShelfItemPlan.VerticalSpine &&
                         items[index + 1] is ShelfItemPlan.OrganicSpacer &&
-                        items[index + 2] is ShelfItemPlan.VerticalSpine
+                        items[index + 2] is ShelfItemPlan.VerticalSpine &&
+                        items[index + 3] is ShelfItemPlan.OrganicSpacer &&
+                        items[index + 4] is ShelfItemPlan.VerticalSpine &&
+                        (!leanLeft || index >= 2 && items[index - 2] is ShelfItemPlan.VerticalSpine)
                 }
-                val index = if (row % 2 == 0) pairs.firstOrNull() else pairs.lastOrNull()
+                val index = if (leanLeft) pairs.map { it + 2 }.lastOrNull {
+                    it + 2 < items.size && items[it] is ShelfItemPlan.VerticalSpine &&
+                        items[it + 2] is ShelfItemPlan.VerticalSpine
+                } else pairs.firstOrNull()
                 if (index != null) {
                     val first = items[index] as ShelfItemPlan.VerticalSpine
                     val second = items[index + 2] as ShelfItemPlan.VerticalSpine
                     val gap = (items[index + 1] as ShelfItemPlan.OrganicSpacer).widthDp
                     items.subList(index, index + 3).clear()
                     items.add(index, ShelfItemPlan.LeaningPair(listOf(first.book, second.book),
-                        first.widthDp + second.widthDp + gap + 23.dp, leanLeft = row % 2 == 0))
+                        first.widthDp + second.widthDp + gap + 23.dp, leanLeft = leanLeft))
                     used += 23f
                 }
             }
             if (figure != null) items.add(ShelfItemPlan.FigurineItem(figure, figureWidth))
             val flexible = items.count { it is ShelfItemPlan.VerticalSpine || it is ShelfItemPlan.FaceOutCover || it is ShelfItemPlan.HorizontalStack }
-            val stretch = ((width.value - used) / flexible.coerceAtLeast(1)).coerceIn(0f, if (cursor < books.size) 8f else 2f).dp
+            val stretch = ((width.value - used) / flexible.coerceAtLeast(1)).coerceIn(0f, if (cursor < books.size) 1f else 0f).dp
             val fitted = items.map {
                 when (it) {
                     is ShelfItemPlan.VerticalSpine -> it.copy(widthDp = it.widthDp + stretch)
@@ -430,15 +442,15 @@ object ShelfCompositionEngine {
             val items = mutableListOf<ShelfItemPlan>()
 
             // (bay - 2*pillar (24dp) - 4*gutter(64dp)) / 3 = ~83-96dp
-            val effectiveBayW = (maxRowWidthDp.value - 24f).coerceAtLeast(280f)
-            val coverW = ((effectiveBayW - 64f) / 3f).coerceIn(76f, 110f).dp
+            val metrics = galleryMetrics(maxRowWidthDp)
+            val coverW = metrics.width
 
             val takeCount = minOf(3, remaining.size)
             for (i in 0 until takeCount) {
                 val b = remaining.removeAt(0)
                 items.add(ShelfItemPlan.FaceOutCover(b, coverW))
                 if (i < takeCount - 1) {
-                    items.add(ShelfItemPlan.OrganicSpacer(16.dp))
+                    items.add(ShelfItemPlan.OrganicSpacer(metrics.gap))
                 }
             }
 
@@ -481,7 +493,7 @@ object ShelfCompositionEngine {
         val items = mutableListOf<ShelfItemPlan>()
         var currentW = 0f
         val hasFigurine = shelfFigurine != BookcaseFigurineType.NONE && shelfLayer == FigurineLayerMode.BETWEEN_BOOKS
-        val figSlotW = 50f
+        val figSlotW = figureSpec(shelfFigurine).footprint.value
         val figMargin = 3f
 
         // Figurine placement: Shelf 0 on Right End; Shelf 1 on Left End

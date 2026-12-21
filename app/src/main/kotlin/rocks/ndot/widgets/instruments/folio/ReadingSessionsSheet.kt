@@ -43,6 +43,7 @@ fun ReadingSessionsSheet(
 ) {
     val context = LocalContext.current
     var editing by remember { mutableStateOf<ReadingSessionLog?>(null) }
+    var creating by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<ReadingSessionLog?>(null) }
     var selectedBook by remember(bookId) { mutableStateOf(bookId) }
     var query by remember { mutableStateOf("") }
@@ -70,44 +71,21 @@ fun ReadingSessionsSheet(
         (filter == "All" || (books.firstOrNull { b -> b.id == it.bookId }?.isCompletedBook == (filter == "Done"))) &&
         (query.isBlank() || (books.firstOrNull { b -> b.id == it.bookId }?.title.orEmpty() + " " + books.firstOrNull { b -> b.id == it.bookId }?.author.orEmpty() + " " + it.note).contains(query, true))
     }.sortedWith(compareByDescending<ReadingSessionLog> { it.timestampMillis }.thenBy { it.id })
+    if (editing != null) {
+        val row = editing!!
+        rocks.ndot.widgets.instruments.folio.sessions.SessionEditor(
+            books = books, initial = if (creating) null else row,
+            defaultDay = day ?: readingDay(row.timestampMillis),
+            initialBookId = if (creating) row.bookId.takeIf { it.isNotBlank() } else null,
+            onDeleted = { undo = it; message = "Session deleted" },
+            onDismiss = { editing = null; creating = false }
+        )
+        return
+    }
     NdotSheet(onDismiss = onDismiss) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 16.dp)) {
             BasicText("Reading sessions", style = TextStyle(color = Ink.TEXT_WARM, fontSize = 20.sp))
-            if (editing != null) {
-                val item = editing!!
-                var start by remember(item.id) { mutableStateOf(item.startPage.toString()) }
-                var end by remember(item.id) { mutableStateOf(item.endPage.toString()) }
-                var mins by remember(item.id) { mutableStateOf((item.durationSeconds / 60).toString()) }
-                var secs by remember(item.id) { mutableStateOf((item.durationSeconds % 60).toString()) }
-                var date by remember(item.id) { mutableStateOf(java.time.Instant.ofEpochMilli(item.timestampMillis).atZone(java.time.ZoneId.systemDefault()).toLocalDateTime().toString().substring(0,16)) }
-                var note by remember(item.id) { mutableStateOf(item.note) }
-                BasicText(books.firstOrNull { it.id == item.bookId }?.title ?: "Book", style = TextStyle(color = Ink.BRASS))
-                SessionField("Start position", start) { start = it }
-                SessionField("End position", end) { end = it }
-                SessionField("Minutes", mins) { mins = it }
-                SessionField("Seconds", secs) { secs = it }
-                SessionField("Local date and time (YYYY-MM-DDTHH:MM)", date) { date = it }
-                SessionField("Note", note) { note = it }
-                SessionAction("Save session") {
-                    val a = start.toIntOrNull()
-                    val b = end.toIntOrNull()
-                    val book = books.firstOrNull { it.id == item.bookId }
-                    val stamp = runCatching { java.time.LocalDateTime.parse(date).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli() }.getOrNull()
-                    val m = mins.toLongOrNull()
-                    val sec = secs.toLongOrNull()
-                    val limit = if (book?.trackMode == BookTrackMode.PERCENTAGE) 100 else book?.totalPages ?: 0
-                    if (a == null || b == null || a < 0 || b < a || (limit > 0 && b > limit) || m == null || m !in 0..100000 || sec == null || sec !in 0..59 || stamp == null) {
-                        message = "Check positions, duration and date."
-                    } else {
-                        val duration = m * 60 + sec
-                        BookStore.saveHistorySession(context, item.copy(startPage = a, endPage = b, pagesRead = b-a,
-                            timestampMillis = stamp, durationMinutes = (duration / 60).toInt(), durationSeconds = duration, note = note))
-                        editing = null
-                        message = "Session saved"
-                    }
-                }
-                SessionAction("Cancel") { editing = null; message = "" }
-            } else if (deleting != null) {
+            if (deleting != null) {
                 BasicText("Delete this reading session?", style = TextStyle(color = Ink.TEXT_WARM))
                 SessionAction("Delete session") { val row = deleting!!; BookStore.deleteSession(context, row.id); undo = row; deleting = null; message = "Session deleted" }
                 SessionAction("Cancel") { deleting = null }
@@ -118,12 +96,14 @@ fun ReadingSessionsSheet(
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) { listOf("All dates", "Today", "7 days", "30 days", "Year").forEach { SessionAction(if (dateFilter == it) "✓ $it" else it) { dateFilter = it } } }
                     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) { listOf("All sources", "Focus", "Counter", "Manual", "Legacy").forEach { SessionAction(if (sourceFilter == it) "✓ $it" else it) { sourceFilter = it } } }
                     Row { listOf("All", "Timed", "Missing").forEach { SessionAction(if (timeFilter == it) "✓ $it" else it) { timeFilter = it } } }
-                    SessionAction("Choose book / add session") { message = "Select a book below" }
-                    if (message == "Select a book below") books.forEach { b -> SessionAction(b.title) { selectedBook = b.id; message = ""; editing = ReadingSessionLog(bookId = b.id, startPage = b.currentPage, endPage = b.currentPage) } }
+                    SessionAction("Add session") {
+                        creating = true
+                        editing = ReadingSessionLog(bookId = selectedBook ?: "", startPage = 0, endPage = 0)
+                    }
                     if (selectedBook != null) SessionAction("All books") { selectedBook = null }
                 } else SessionAction("Add session") {
                     val b = books.firstOrNull { it.id == bookId }
-                    if (b != null) editing = ReadingSessionLog(bookId = b.id, startPage = b.currentPage, endPage = b.currentPage)
+                    if (b != null) { creating = true; editing = ReadingSessionLog(bookId = b.id, startPage = b.currentPage, endPage = b.currentPage) }
                 }
                 BasicText("${rows.size} sessions · ${readingDuration(rows.sumOf { it.durationSeconds })}", style = TextStyle(color = Ink.BRASS, fontSize = 13.sp))
                 rows.groupBy { readingDay(it.timestampMillis) }.forEach { (_, group) ->
@@ -136,7 +116,7 @@ fun ReadingSessionsSheet(
                 }
                 if (rows.isEmpty()) BasicText("No sessions found", style = TextStyle(color = Ink.TEXT_MUTED_V4))
             }
-            if (undo != null) SessionAction("Undo deletion") { BookStore.saveHistorySession(context, undo!!); undo = null; message = "Session restored" }
+            if (undo != null) SessionAction("Undo deletion") { runCatching { BookStore.saveHistorySession(context, undo!!) }.onSuccess { undo = null; message = "Session restored" }.onFailure { message = it.message ?: "Unable to restore session" } }
             if (message.isNotEmpty()) BasicText(message, style = TextStyle(color = Ink.BRASS))
             SessionAction("Close") { onDismiss() }
         }

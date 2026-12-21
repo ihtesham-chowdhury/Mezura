@@ -67,12 +67,12 @@ object BookcaseFigurinesRenderer {
         val left = x + (width - renderedWidth) / 2
         val floor = y + height
         if (showShadow) {
-            scope.drawOval(Color(0x520C0907), Offset(left + renderedWidth * .08f, floor - 2f),
-                Size(renderedWidth * .84f, 3f))
+            scope.drawOval(Color(0x520C0907), Offset(left + renderedWidth * .15f, floor - 1f),
+                Size(renderedWidth * .70f, 2f))
         }
         scope.drawImage(atlas, srcOffset = IntOffset(source.left, source.top),
             srcSize = IntSize(source.width(), source.height()),
-            dstOffset = IntOffset(left.roundToInt(), (floor - renderedHeight).roundToInt()),
+            dstOffset = IntOffset(left.roundToInt(), (floor - renderedHeight + if (type == BookcaseFigurineType.PILLAR_CANDLE) renderedHeight * (7f / 400f) else 0f).roundToInt()),
             dstSize = IntSize(renderedWidth, renderedHeight), filterQuality = FilterQuality.High)
         return true
     }
@@ -92,6 +92,7 @@ object BookcaseFigurinesRenderer {
         context: Context? = null
     ) {
         if (type == BookcaseFigurineType.NONE) return
+        if (PremiumShelfFigures.draw(drawScope, type, x, y, width, height, showShadow)) return
         if (context != null && drawOrnament(drawScope, context, type, x, y, width, height, showShadow)) return
 
         val cx = x + width / 2f

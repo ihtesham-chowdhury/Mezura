@@ -473,7 +473,7 @@ object BookcaseThemeEngine {
             }
         }
 
-        val topDepthH = ledgeHeight * 0.22f
+        val topDepthH = ledgeHeight * LEDGE_TOP_RATIO
         val fasciaH = ledgeHeight * 0.64f
         val lipH = ledgeHeight * 0.14f
 

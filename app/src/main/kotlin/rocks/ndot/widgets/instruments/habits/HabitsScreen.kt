@@ -704,7 +704,7 @@ private fun TodayTabContent(
     onSummaryPositioned: (Offset) -> Unit
 ) {
     val context = LocalContext.current
-    val locale = Locale.getDefault()
+    val locale = androidx.compose.ui.platform.LocalLocale.current.platformLocale
     val todayDate = LocalDate.ofEpochDay(todayEpoch)
 
     val dayOfWeekVal = todayDate.dayOfWeek.value // 1 = Mon, 7 = Sun
