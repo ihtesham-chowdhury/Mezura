@@ -132,22 +132,22 @@ fun SettingsScreen(
             Group {
                 Column(Modifier.padding(horizontal = 18.dp, vertical = 12.dp)) {
                     BasicText("Color Theme", style = TextStyle(fontFamily = Fonts.sans, fontWeight = FontWeight.Medium, fontSize = 16.sp, color = Ink.Text))
-                    BasicText("Tap to pick, press & hold to lock as persistent default", style = TextStyle(fontFamily = Fonts.sans, fontSize = 13.sp, color = Ink.Muted))
+                    BasicText("Tap an accent to apply and save it.", style = TextStyle(fontFamily = Fonts.sans, fontSize = 13.sp, color = Ink.Muted))
                     Spacer(Modifier.height(10.dp))
-                    ChipRow(
-                        items = ColorTheme.entries.map { it.label },
-                        selected = currentTheme.ordinal,
-                        colors = ChipColors(Color(0x14FFFFFF), Color(0xFFC8C8C8), currentTheme.accent, Color.White),
-                        onSelect = {
-                            currentTheme = ColorTheme.entries[it]
-                            Feedback.press(context, Feedback.Sound.DETENT, Feedback.Haptic.TICK)
-                        },
-                        onLongPress = {
-                            val picked = ColorTheme.entries[it]
-                            currentTheme = picked
-                            AppPrefs.setDefault(context, AppPrefs.KEY_DEFAULT_COLOR_THEME, picked.id, "${picked.label} theme")
-                        },
-                    )
+                    ColorTheme.entries.chunked(2).forEach { group ->
+                        androidx.compose.foundation.layout.Row(Modifier.fillMaxWidth()) {
+                            group.forEach { theme ->
+                                BasicText((if(currentTheme==theme) "✓  " else "●  ")+theme.label,
+                                    Modifier.weight(1f).clickable {
+                                        currentTheme=theme
+                                        Ink.activeTheme.value=theme
+                                        AppPrefs.setDefault(context,AppPrefs.KEY_DEFAULT_COLOR_THEME,theme.id,theme.label)
+                                        Feedback.tick(context)
+                                    }.padding(vertical=13.dp),
+                                    style=TextStyle(color=theme.accent,fontSize=14.sp,fontWeight=FontWeight.Bold))
+                            }
+                        }
+                    }
                 }
             }
             Spacer(Modifier.height(14.dp))

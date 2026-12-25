@@ -15,14 +15,14 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 enum class BookcaseWallStyle(val label: String, val isDark: Boolean) {
-    DARK_OAK("Dark Oak", true),
+    DARK_OAK("Warm Espresso Obsidian", true),
     WALNUT_PANELLING("Walnut Panelling", true),
     DARK_WOOD("Dark Wood", true),
     WARM_TIMBER("Warm Timber", true),
     ANTIQUE_DAMASK("Antique Damask", false),
-    SAGE("Sage Linen", false),
-    PARCHMENT("Parchment", false),
-    BOTANICAL("Botanical", false);
+    SAGE("Midnight Forest", true),
+    PARCHMENT("Smoked Umber", true),
+    BOTANICAL("Obsidian Slate", true);
 
     companion object {
         fun fromSavedOrDefault(name: String): BookcaseWallStyle {
@@ -87,7 +87,9 @@ enum class BookcaseFigurineType(val label: String) {
     BRASS_HOURGLASS("Brass Hourglass"),
     POCKET_WATCH("Desk Clock"),
     BANKERS_LAMP("Banker's Lamp"),
-    OWL_BOOKENDS("Owl Bookends"),
+    OWL_BOOKENDS("Tawny Owl"),
+    CARAMEL_OWLET("Caramel Owl"),
+    GINGER_CAT("Ginger Cat"),
     POTTED_POTHOS("Potted Pothos"),
     // Backward compatibility aliases
     SITTING_CAT("Sitting Cat"),
@@ -102,6 +104,8 @@ enum class BookcaseFigurineType(val label: String) {
             POCKET_WATCH,
             BANKERS_LAMP,
             OWL_BOOKENDS,
+            CARAMEL_OWLET,
+            GINGER_CAT,
             POTTED_POTHOS
         )
 
@@ -189,22 +193,49 @@ object BookcaseThemeEngine {
         letterSpacing = 0.22f
     }
 
-    fun drawShelfWall(drawScope: DrawScope, style: BookcaseWallStyle, size: Size, coverGallery: Boolean) {
-        if (coverGallery && style == BookcaseWallStyle.DARK_OAK) {
-            drawScope.drawRect(Color(0xFF292019), size = size)
-        } else {
-            drawWallBackground(drawScope, style, size)
-        }
+    private val wallCache = object : LinkedHashMap<String, ShelfWall>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ShelfWall>?): Boolean = size > 16
+    }
+
+    private fun isSolWall(style: BookcaseWallStyle): Boolean = when (style) {
+        BookcaseWallStyle.DARK_OAK,
+        BookcaseWallStyle.BOTANICAL,
+        BookcaseWallStyle.SAGE,
+        BookcaseWallStyle.PARCHMENT -> true
+        else -> false
+    }
+
+    fun drawShelfWall(
+        drawScope: DrawScope,
+        style: BookcaseWallStyle,
+        size: Size,
+        coverGallery: Boolean,
+        bayIndex: Int = 0
+    ) {
+        drawWallBackground(drawScope, style, size, bayIndex)
     }
 
     fun drawWallBackground(
         drawScope: DrawScope,
         style: BookcaseWallStyle,
-        size: Size
+        size: Size,
+        bayIndex: Int = 0
     ) {
         val w = size.width
         val h = size.height
         if (w <= 0f || h <= 0f) return
+
+        if (isSolWall(style)) {
+            val d = drawScope.density
+            val cacheKey = "${style.name}:${w.toInt()}:${h.toInt()}:${(d * 100f).toInt()}:$bayIndex"
+            val wall = synchronized(wallCache) {
+                wallCache.getOrPut(cacheKey) {
+                    ShelfWall(style.name, w, h, d, bayIndex)
+                }
+            }
+            wall.draw(drawScope.drawContext.canvas.nativeCanvas)
+            return
+        }
 
         when (style) {
             BookcaseWallStyle.PARCHMENT -> {

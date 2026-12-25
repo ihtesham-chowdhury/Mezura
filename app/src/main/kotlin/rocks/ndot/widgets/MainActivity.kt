@@ -40,6 +40,8 @@ open class MainActivity : ComponentActivity() {
         )
         super.onCreate(savedInstanceState)
         if (savedInstanceState == null) requested.value = intent?.getStringExtra(EXTRA_OPEN)
+        rocks.ndot.widgets.kit.Ink.activeTheme.value = rocks.ndot.widgets.kit.ColorTheme.byId(
+            rocks.ndot.widgets.app.AppPrefs.getDefault(this,rocks.ndot.widgets.app.AppPrefs.KEY_DEFAULT_COLOR_THEME,"classic"))
         Feedback.prewarm(this)
         BookStore.warmUpCache(this)
         setContent { AppContent(requested) }

@@ -17,6 +17,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
+import android.graphics.Bitmap
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -40,10 +42,11 @@ object BookcaseFigurinesRenderer {
     private val ornamentBounds = mapOf(
         BookcaseFigurineType.POCKET_WATCH to android.graphics.Rect(65, 119, 578, 582),
         BookcaseFigurineType.BRASS_HOURGLASS to android.graphics.Rect(786, 50, 1105, 587),
-        BookcaseFigurineType.PILLAR_CANDLE to android.graphics.Rect(132, 763, 499, 1163),
-        BookcaseFigurineType.POTTED_POTHOS to android.graphics.Rect(640, 661, 1197, 1194)
+        BookcaseFigurineType.PILLAR_CANDLE to android.graphics.Rect(132, 763, 499, 1156),
+        BookcaseFigurineType.POTTED_POTHOS to android.graphics.Rect(640, 661, 1197, 1188)
     )
     private var ornamentAtlas: ImageBitmap? = null
+    private val companionCache = mutableMapOf<ShelfArt.Kind, ShelfArt?>()
 
     @Synchronized
     private fun loadAtlas(context: Context): ImageBitmap? {
@@ -53,6 +56,146 @@ object BookcaseFigurinesRenderer {
             }.getOrNull()
         }
         return ornamentAtlas
+    }
+
+    @Synchronized
+    private fun loadCompanion(context: Context, kind: ShelfArt.Kind): ShelfArt? {
+        if (companionCache.containsKey(kind)) return companionCache[kind]
+        val fileName = when (kind) {
+            ShelfArt.Kind.CREAM -> "folio/companions/cream_white_cat_hd.png"
+            ShelfArt.Kind.GINGER -> "folio/companions/ginger_tabby_cat_hd.png"
+            ShelfArt.Kind.EDISON -> "folio/companions/amber_edison_lamp_hd.png"
+        }
+        val opts = BitmapFactory.Options().apply {
+            inScaled = false
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val loaded = runCatching {
+            context.assets.open(fileName).use { stream ->
+                BitmapFactory.decodeStream(stream, null, opts)?.let { ShelfArt(kind, it) }
+            }
+        }.getOrNull()
+        companionCache[kind] = loaded
+        return loaded
+    }
+
+    private fun drawCompanionAsset(
+        scope: DrawScope,
+        context: Context,
+        type: BookcaseFigurineType,
+        x: Float,
+        y: Float,
+        width: Float,
+        height: Float,
+        showShadow: Boolean,
+        motion: ShelfMotion?
+    ): Boolean {
+        val kind = when (type) {
+            BookcaseFigurineType.CALICO_CAT, BookcaseFigurineType.SITTING_CAT ->
+                ShelfArt.Kind.CREAM
+            BookcaseFigurineType.GINGER_CAT -> ShelfArt.Kind.GINGER
+            BookcaseFigurineType.BANKERS_LAMP -> ShelfArt.Kind.EDISON
+            else -> return false
+        }
+        val art = loadCompanion(context, kind) ?: return false
+        val nc = scope.drawContext.canvas.nativeCanvas
+        val slotX = x + width / 2f
+        val baseY = y + height
+        val boxPx = when (kind) {
+            ShelfArt.Kind.CREAM -> maxOf(width * 1.35f, height * 1.22f)
+            ShelfArt.Kind.GINGER -> maxOf(width * 1.28f, height * 1.15f)
+            ShelfArt.Kind.EDISON -> maxOf(width * 1.15f, height * 1.18f)
+        }
+        if (kind == ShelfArt.Kind.EDISON) {
+            art.light(nc, slotX, baseY, boxPx)
+        }
+        art.draw(
+            c = nc,
+            x = slotX,
+            baseY = baseY,
+            boxPx = boxPx,
+            topY = baseY - (5.28f * scope.density),
+            fasciaY = baseY + (15.36f * scope.density),
+            shadows = showShadow,
+            motion = motion,
+            mirror = false
+        )
+        return true
+    }
+
+    private data class OwlAsset(val image: ImageBitmap, val bounds: android.graphics.Rect)
+    private val owlCache = mutableMapOf<BookcaseFigurineType, OwlAsset?>()
+
+    private fun drawOwlAsset(
+        scope: DrawScope, context: Context, type: BookcaseFigurineType,
+        x: Float, y: Float, width: Float, height: Float, showShadow: Boolean, lids: Float
+    ): Boolean {
+        val name = when (type) {
+            BookcaseFigurineType.OWL_BOOKENDS -> "tawny_owl.png"
+            BookcaseFigurineType.CARAMEL_OWLET -> "caramel_owlet.png"
+            else -> return false
+        }
+        val asset = owlCache.getOrPut(type) {
+            runCatching {
+                context.assets.open("folio/companions/$name").use { stream ->
+                    val bitmap = BitmapFactory.decodeStream(stream, null, BitmapFactory.Options().apply { inSampleSize = 2 })
+                        ?: return@use null
+                    val pixels = IntArray(bitmap.width * bitmap.height)
+                    bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+                    var left = bitmap.width
+                    var right = 0
+                    var top = bitmap.height
+                    var bottom = 0
+                    for (row in 0 until bitmap.height) {
+                        for (column in 0 until bitmap.width) {
+                            if (pixels[row * bitmap.width + column] ushr 24 < 128) continue
+                            left = minOf(left, column)
+                            right = maxOf(right, column + 1)
+                            top = minOf(top, row)
+                            bottom = maxOf(bottom, row + 1)
+                        }
+                    }
+                    if (right <= left || bottom <= top) null
+                    else OwlAsset(bitmap.asImageBitmap(), android.graphics.Rect(left, top, right, bottom))
+                }
+            }.getOrNull()
+        } ?: return false
+        val bounds = asset.bounds
+        val scale = minOf(width / bounds.width(), height / bounds.height())
+        val w = (bounds.width() * scale).roundToInt().coerceAtLeast(1)
+        val h = (bounds.height() * scale).roundToInt().coerceAtLeast(1)
+        val floor = y + height
+        val left = x + (width - w) / 2f
+        if (showShadow) scope.drawOval(Color(0x650F0905), Offset(left + w * .2f, floor - scope.density),
+            Size(w * .60f, 2f * scope.density))
+        scope.drawImage(asset.image,
+            srcOffset = IntOffset(bounds.left, bounds.top),
+            srcSize = IntSize(bounds.width(), bounds.height()),
+            dstOffset = IntOffset(left.roundToInt(), floor.roundToInt() - h),
+            dstSize = IntSize(w, h), filterQuality = FilterQuality.High)
+        if(lids > 0f) {
+            val tawny = type == BookcaseFigurineType.OWL_BOOKENDS
+            val canvas = scope.drawContext.canvas.nativeCanvas
+            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            for (side in 0..1) {
+                val ex = left + w * (if(tawny) if(side==0) .38f else .67f else if(side==0) .245f else .535f)
+                val ey = floor-h + h * (if(tawny) if(side==0) .337f else .281f else if(side==0) .25f else .209f)
+                val r = w * if(tawny) .09f else .08f
+                canvas.save()
+                canvas.translate(ex,ey)
+                val edge = r*(lids*1.4f-1.15f)
+                val mask = android.graphics.Path().apply { addOval(-r,-r,r,r,android.graphics.Path.Direction.CW) }
+                canvas.clipPath(mask)
+                paint.color=if(tawny) 0xFFBB7642.toInt() else 0xFF846043.toInt()
+                canvas.drawRect(-r,-r,r,edge,paint)
+                canvas.drawRect(-r, r*(1f-lids*.8f),r,r,paint)
+                paint.color=0xFF412919.toInt()
+                paint.strokeWidth=r*.17f
+                canvas.drawLine(-r,edge,r,edge,paint)
+                canvas.restore()
+            }
+        }
+        return true
     }
 
     private fun drawOrnament(
@@ -67,12 +210,14 @@ object BookcaseFigurinesRenderer {
         val left = x + (width - renderedWidth) / 2
         val floor = y + height
         if (showShadow) {
-            scope.drawOval(Color(0x520C0907), Offset(left + renderedWidth * .15f, floor - 1f),
-                Size(renderedWidth * .70f, 2f))
+            val contactWidth = renderedWidth * if (type == BookcaseFigurineType.PILLAR_CANDLE) .22f else .70f
+            scope.drawOval(Color(0x770C0907),
+                Offset(x + (width - contactWidth) / 2f, floor - scope.density * .8f),
+                Size(contactWidth, scope.density * 1.6f))
         }
         scope.drawImage(atlas, srcOffset = IntOffset(source.left, source.top),
             srcSize = IntSize(source.width(), source.height()),
-            dstOffset = IntOffset(left.roundToInt(), (floor - renderedHeight + if (type == BookcaseFigurineType.PILLAR_CANDLE) renderedHeight * (7f / 400f) else 0f).roundToInt()),
+            dstOffset = IntOffset(left.roundToInt(), (floor - renderedHeight + if (type == BookcaseFigurineType.PILLAR_CANDLE) scope.density * .65f else if(type == BookcaseFigurineType.POTTED_POTHOS) scope.density * .45f else 0f).roundToInt()),
             dstSize = IntSize(renderedWidth, renderedHeight), filterQuality = FilterQuality.High)
         return true
     }
@@ -89,9 +234,12 @@ object BookcaseFigurinesRenderer {
         flameTick: Float = 0f,
         hasBacklight: Boolean = false,
         isBehindBooks: Boolean = false,
-        context: Context? = null
+        context: Context? = null,
+        motion: ShelfMotion? = null
     ) {
         if (type == BookcaseFigurineType.NONE) return
+        if (context != null && drawCompanionAsset(drawScope, context, type, x, y, width, height, showShadow, motion)) return
+        if (context != null && drawOwlAsset(drawScope, context, type, x, y, width, height, showShadow, motion?.lids ?: 0f)) return
         if (PremiumShelfFigures.draw(drawScope, type, x, y, width, height, showShadow)) return
         if (context != null && drawOrnament(drawScope, context, type, x, y, width, height, showShadow)) return
 
@@ -147,12 +295,14 @@ object BookcaseFigurinesRenderer {
             BookcaseFigurineType.NONE -> Unit
             BookcaseFigurineType.POTTED_POTHOS -> drawPothos(drawScope, x, actualY, width, actualH)
             BookcaseFigurineType.CALICO_CAT,
+            BookcaseFigurineType.GINGER_CAT,
             BookcaseFigurineType.SITTING_CAT -> drawSittingCat(drawScope, x, actualY, width, actualH, showShadow)
             BookcaseFigurineType.PILLAR_CANDLE -> drawAmberCandle(drawScope, x, actualY, width, actualH, flameTick)
             BookcaseFigurineType.BRASS_HOURGLASS,
             BookcaseFigurineType.CRESCENT_MOON -> drawBrassHourglass(drawScope, x, actualY, width, actualH, showShadow)
             BookcaseFigurineType.POCKET_WATCH -> drawDeskClock(drawScope, x, actualY, width, actualH)
             BookcaseFigurineType.BANKERS_LAMP -> drawBankersLamp(drawScope, x, actualY, width, actualH, showShadow)
+            BookcaseFigurineType.CARAMEL_OWLET,
             BookcaseFigurineType.OWL_BOOKENDS -> drawOwlBookends(drawScope, x, actualY, width, actualH, showShadow)
         }
     }

@@ -335,26 +335,23 @@ object ShelfCompositionEngine {
 
             if (lean) {
                 val leanLeft = row % 2 != 0
-                // Require an upright spine on the side toward which the pair tilts.
-                val pairs = (0 until items.size - 4).filter { index ->
+                // Group the support with its neighbors so an inserted figurine cannot separate them.
+                val candidates = (0 until items.size - 4).filter { index ->
                     items[index] is ShelfItemPlan.VerticalSpine &&
                         items[index + 1] is ShelfItemPlan.OrganicSpacer &&
                         items[index + 2] is ShelfItemPlan.VerticalSpine &&
                         items[index + 3] is ShelfItemPlan.OrganicSpacer &&
-                        items[index + 4] is ShelfItemPlan.VerticalSpine &&
-                        (!leanLeft || index >= 2 && items[index - 2] is ShelfItemPlan.VerticalSpine)
+                        items[index + 4] is ShelfItemPlan.VerticalSpine
                 }
-                val index = if (leanLeft) pairs.map { it + 2 }.lastOrNull {
-                    it + 2 < items.size && items[it] is ShelfItemPlan.VerticalSpine &&
-                        items[it + 2] is ShelfItemPlan.VerticalSpine
-                } else pairs.firstOrNull()
+                val index = if (leanLeft) candidates.lastOrNull() else candidates.firstOrNull()
                 if (index != null) {
-                    val first = items[index] as ShelfItemPlan.VerticalSpine
-                    val second = items[index + 2] as ShelfItemPlan.VerticalSpine
-                    val gap = (items[index + 1] as ShelfItemPlan.OrganicSpacer).widthDp
-                    items.subList(index, index + 3).clear()
-                    items.add(index, ShelfItemPlan.LeaningPair(listOf(first.book, second.book),
-                        first.widthDp + second.widthDp + gap + 23.dp, leanLeft = leanLeft))
+                    val group = items.subList(index, index + 5)
+                    val spines = group.filterIsInstance<ShelfItemPlan.VerticalSpine>()
+                    val gaps = group.filterIsInstance<ShelfItemPlan.OrganicSpacer>()
+                    val span = (spines.sumOf { it.widthDp.value.toDouble() } +
+                        gaps.sumOf { it.widthDp.value.toDouble() } + 23.0).toFloat().dp
+                    group.clear()
+                    items.add(index, ShelfItemPlan.LeaningPair(spines.map { it.book }, span, leanLeft = leanLeft))
                     used += 23f
                 }
             }

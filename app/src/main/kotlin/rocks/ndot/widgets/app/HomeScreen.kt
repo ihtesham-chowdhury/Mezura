@@ -295,6 +295,17 @@ fun HomeScreen(
             Spacer(Modifier.height(18.dp))
         }
 
+        BasicText("Today", Modifier.padding(bottom = 9.dp),
+            style = TextStyle(color = Ink.TEXT_WARM, fontSize = 21.sp, fontWeight = FontWeight.Bold))
+        val readingMinutes = traceSummary.durationByType.entries
+            .filter { it.key.name == "READING" }.sumOf { it.value } / 60
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Ink.SURFACE_1)
+            .clickable { onOpen(Tool.FOLIO) }.padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+            BasicText("Reading", style = TextStyle(color = Ink.TEXT_WARM, fontSize = 14.sp))
+            BasicText("$readingMinutes min", style = TextStyle(color = Ink.AMBER, fontSize = 14.sp))
+        }
+        Spacer(Modifier.height(6.dp))
+
         // 4. Compact Trace Snapshot (Section 3.1 D)
         CompactTraceSnapshot(
             summary = traceSummary,
@@ -302,7 +313,8 @@ fun HomeScreen(
         )
 
         // 5. Practice status line (Part 2 Section 7.3)
-        val activeHabits = remember(today) { rocks.ndot.widgets.instruments.habits.HabitMasterStore.getAllHabits(context).filter { !it.isArchived } }
+        val habitRevision by rocks.ndot.widgets.instruments.habits.HabitMasterStore.revision.collectAsState()
+        val activeHabits = remember(today,habitRevision) { rocks.ndot.widgets.instruments.habits.HabitMasterStore.getAllHabits(context).filter { !it.isArchived } }
         val scheduledToday = remember(activeHabits, today) {
             val isoDow = java.time.LocalDate.ofEpochDay(today).dayOfWeek.value
             activeHabits.filter { it.period == rocks.ndot.widgets.instruments.habits.Period.DAY && it.daysOfWeek.contains(isoDow) }
@@ -310,7 +322,7 @@ fun HomeScreen(
         if (scheduledToday.isNotEmpty()) {
             val entries = remember(today) { rocks.ndot.widgets.instruments.habits.HabitMasterStore.getEntries(context).filter { it.epochDay == today } }
             val metCount = scheduledToday.count { h ->
-                val q = entries.filter { it.habitId == h.id }.sumOf { it.quantity }
+                val q = rocks.ndot.widgets.instruments.habits.HabitMasterStore.getDayTotalQuantity(context, h.id, today)
                 q >= h.target
             }
             Spacer(Modifier.height(10.dp))
@@ -434,7 +446,7 @@ private fun RestingHeroRoutineCard(
                 contentAlignment = Alignment.Center
             ) {
                 BasicText(
-                    text = "START SEQUENCE",
+                    text = "Start sequence",
                     style = TextStyle(color = Ink.GROUND, fontSize = 13.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold, letterSpacing = 1.sp)
                 )
             }

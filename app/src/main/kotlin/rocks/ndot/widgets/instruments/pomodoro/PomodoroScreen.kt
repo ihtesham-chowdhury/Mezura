@@ -255,7 +255,7 @@ fun PomodoroScreen(
                     .padding(3.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                listOf(false to "⏱ COUNTDOWN", true to "♾ COUNT UP").forEach { (up, title) ->
+                listOf(false to "COUNTDOWN", true to "COUNT UP").forEach { (up, title) ->
                     val isSel = isCountUp == up
                     Box(
                         modifier = Modifier
@@ -269,6 +269,16 @@ fun PomodoroScreen(
                             }
                             .padding(horizontal = 14.dp, vertical = 6.dp)
                     ) {
+                        Row(verticalAlignment=Alignment.CenterVertically) {
+                        androidx.compose.foundation.Canvas(Modifier.size(14.dp)) {
+                            val ink=if(isSel) Color.White else if(device.light) Color.DarkGray else Color.LightGray
+                            val r=size.width*.43f
+                            val stroke=androidx.compose.ui.graphics.drawscope.Stroke(1.4.dp.toPx(),cap=androidx.compose.ui.graphics.StrokeCap.Round)
+                            drawCircle(ink.copy(alpha=.32f),r,style=stroke)
+                            drawArc(ink,-90f,if(up) 240f else -240f,false,center-androidx.compose.ui.geometry.Offset(r,r),androidx.compose.ui.geometry.Size(2*r,2*r),style=stroke)
+                            drawLine(ink,center,center+androidx.compose.ui.geometry.Offset(0f,if(up) -r*.58f else r*.58f),stroke.width)
+                        }
+                        Spacer(Modifier.width(6.dp))
                         BasicText(
                             text = title,
                             style = TextStyle(
@@ -278,6 +288,7 @@ fun PomodoroScreen(
                                 fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal
                             )
                         )
+                        }
                     }
                 }
             }
@@ -651,7 +662,7 @@ private fun Settings(
 ) {
     val context = LocalContext.current
     Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        PresetRow("FOCUS", FOCUS_PRESETS, if (isCountUp) -1 else (snap.focusMs / 60_000L).toInt(), chips, label, extraItem = "♾ UP", extraSelected = isCountUp, onPickExtra = {
+        PresetRow("FOCUS", FOCUS_PRESETS, if (isCountUp) -1 else (snap.focusMs / 60_000L).toInt(), chips, label, extraItem = "UP", extraSelected = isCountUp, onPickExtra = {
             onToggleCountUp(true)
         }) {
             onToggleCountUp(false)

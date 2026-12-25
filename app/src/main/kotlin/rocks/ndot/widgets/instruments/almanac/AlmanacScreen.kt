@@ -123,20 +123,21 @@ fun AlmanacScreen(
     val readingBooks by BookStore.booksFlow.collectAsState(initial = BookStore.getBooksImmediate(context))
     val liveBookIds = remember(readingBooks) { readingBooks.map { it.id }.toSet() }
     val readingByDay = remember(readingSessions, liveBookIds) {
-        readingSessions.filter { it.bookId in liveBookIds && (it.durationSeconds > 0 || it.pagesRead > 0 || it.endPage > it.startPage) }.groupBy { readingDay(it.timestampMillis) }
+        readingSessions.distinctBy { it.id }.filter { it.bookId in liveBookIds && (it.durationSeconds > 0 || it.pagesRead > 0 || it.endPage > it.startPage) }.groupBy { readingDay(it.timestampMillis) }
     }
     var historyDay by remember { mutableStateOf<Long?>(null) }
     var selectedLens by remember { mutableStateOf<AlmanacLens>(AlmanacLens.All) }
 
-    val habits = remember { HabitMasterStore.getHabits(context) }
-    val allHabits = remember { HabitMasterStore.getAllHabits(context) }
-    val entries = remember { HabitMasterStore.getEntries(context) }
-    val goals = remember { HabitMasterStore.getGoals(context) }
-    val dreams = remember { HabitMasterStore.getDreams(context) }
-    val achievements = remember { HabitMasterStore.getAchievements(context) }
+    val revision by HabitMasterStore.revision.collectAsState()
+    val habits = remember(revision) { HabitMasterStore.getHabits(context) }
+    val allHabits = remember(revision) { HabitMasterStore.getAllHabits(context) }
+    val entries = remember(revision) { HabitMasterStore.getEntries(context) }
+    val goals = remember(revision) { HabitMasterStore.getGoals(context) }
+    val dreams = remember(revision) { HabitMasterStore.getDreams(context) }
+    val achievements = remember(revision) { HabitMasterStore.getAchievements(context) }
 
     val todayEpoch = remember { HabitMasterStore.today() }
-    val showUpStreak = remember {
+    val showUpStreak = remember(revision,readingByDay) {
         ScoreEngine.calculateShowUpStreak(habits, entries, todayEpoch) { hId, d ->
             val h = habits.firstOrNull { it.id == hId }
             if (h != null) HabitMasterStore.getAutoSourceQuantity(context, h.autoSource, d) else 0.0
@@ -350,9 +351,9 @@ fun AlmanacScreen(
         }
 
         val activeDaysCount = remember(yearEntries, readingByDay, selectedYear) { (yearEntries.filter { it.kind == EntryKind.LOG && it.quantity > 0.0 }.map { it.epochDay }.toSet() + readingByDay.keys.filter { it in yearStartEpoch..yearEndEpoch }).size }
-        val goldDaysCount = remember(yearEntries, habits) {
+        val goldDaysCount = remember(yearEntries, habits, readingByDay, selectedYear) {
             // Days where overall >= 1.25
-            val days = yearEntries.map { it.epochDay }.distinct()
+            val days = (yearEntries.map { it.epochDay } + readingByDay.keys.filter { it in yearStartEpoch..yearEndEpoch }).distinct()
             days.count { d ->
                 val dow = LocalDate.ofEpochDay(d).dayOfWeek.value
                 val scheduled = habits.filter { it.period == Period.DAY && dow in it.daysOfWeek }
@@ -363,7 +364,7 @@ fun AlmanacScreen(
                     scheduled.forEach { h ->
                         val w = h.weight.factor
                         totalW += w
-                        val q = yearEntries.filter { it.habitId == h.id && it.epochDay == d && it.kind == EntryKind.LOG }.sumOf { it.quantity }
+                        val q = HabitMasterStore.getDayTotalQuantity(context, h.id, d)
                         val r = if (h.target > 0.0) q / h.target else 0.0
                         creditW += w * ScoreEngine.credit(r)
                     }
@@ -382,6 +383,37 @@ fun AlmanacScreen(
             StatTrioModule("ACHIEVED", "${yearAchievements.size}", Ink.SAGE)
         }
 
+        Spacer(Modifier.height(18.dp))
+
+        val active = remember(yearEntries,readingByDay,selectedYear) {
+            (yearEntries.filter { it.quantity>0 && it.kind==EntryKind.LOG }.map { it.epochDay } + readingByDay.keys)
+                .filter { it in yearStartEpoch..minOf(todayEpoch,yearEndEpoch) }.distinct()
+                .groupingBy { LocalDate.ofEpochDay(it).monthValue }.eachCount()
+        }
+        val minutes = remember(readingByDay,selectedYear) {
+            readingByDay.filterKeys { it in yearStartEpoch..minOf(todayEpoch,yearEndEpoch) }.values.sumOf { logs -> logs.sumOf { it.durationSeconds } } / 60
+        }
+        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Ink.SURFACE_1).padding(16.dp)) {
+            BasicText("Active days by month",style=TextStyle(color=Ink.TEXT_WARM,fontSize=16.sp,fontWeight=FontWeight.Bold))
+            Spacer(Modifier.height(6.dp))
+            BasicText("Reading   "+minutes/60+"h "+minutes%60+"m   ·   "+selectedYear,style=TextStyle(color=Ink.BRASS,fontSize=12.sp))
+            Spacer(Modifier.height(14.dp))
+            Row(Modifier.fillMaxWidth()) {
+                for(month in 1..12) {
+                    val count=active[month] ?: 0
+                    val future=YearMonth.of(selectedYear,month).atDay(1).toEpochDay()>todayEpoch
+                    Column(Modifier.weight(1f),horizontalAlignment=Alignment.CenterHorizontally) {
+                        BasicText(if(future) "–" else count.toString(),style=TextStyle(color=Ink.TEXT_MUTED_V4,fontSize=10.sp))
+                        Canvas(Modifier.fillMaxWidth().height(52.dp)) {
+                            val extent=size.height*count/31f
+                            drawRect(Ink.SURFACE_3,Offset(size.width*.23f,0f),Size(size.width*.54f,size.height))
+                            drawRect(Ink.AMBER,Offset(size.width*.23f,size.height-extent),Size(size.width*.54f,extent))
+                        }
+                        BasicText("JFMAMJJASOND"[month-1].toString(),style=TextStyle(color=Ink.TEXT_WARM,fontSize=11.sp))
+                    }
+                }
+            }
+        }
         Spacer(Modifier.height(18.dp))
 
         // 5. The Lines (Section 5.4 - Bullet bars for goals and dream timelines)
@@ -954,7 +986,7 @@ private fun AlmanacDaySheet(
     }
 
     val dayEntries = remember(entries, epochDay) { entries.filter { it.epochDay == epochDay } }
-    val dayAgg = remember(epochDay, habits, entries) {
+    val dayAgg = remember(epochDay, habits, entries, readingRows) {
         HabitMasterStore.computeDayAggregate(context, epochDay, habits, entries)
     }
 
@@ -975,6 +1007,12 @@ private fun AlmanacDaySheet(
                 Column {
                     val pct = (dayAgg.overall * 100).roundToInt()
                     val tier = ScoreEngine.tier(dayAgg.overall)
+                    val weekday = date.dayOfWeek.value
+                    val planned = habits.any { habit ->
+                        habit.period == Period.DAY && weekday in habit.daysOfWeek && habit.startEpochDay <= epochDay &&
+                            (habit.archivedEpochDay ?: Long.MAX_VALUE) > epochDay &&
+                            dayEntries.none { it.habitId == habit.id && it.kind == EntryKind.REST }
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         BasicText(
                             text = dayTitle,
@@ -988,7 +1026,7 @@ private fun AlmanacDaySheet(
                                 .padding(horizontal = 6.dp, vertical = 2.dp)
                         ) {
                             BasicText(
-                                text = "${pct}% · ${tier.name}",
+                                text = if (date.isAfter(LocalDate.now())) "Upcoming" else if (planned) "${pct}% · ${tier.name}" else "No habits planned",
                                 style = TextStyle(color = if (tier == rocks.ndot.widgets.instruments.habits.Tier.GOLD) Color(0xFFFFD08A) else Ink.AMBER, fontSize = 9.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold)
                             )
                         }

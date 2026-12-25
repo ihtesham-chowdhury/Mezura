@@ -164,7 +164,7 @@ object TraceLedger {
         val combined = mutableListOf<TraceEvent>()
 
         // 1. Explicit Trace events
-        val readingSessions = BookStore.loadSessions(context)
+        val readingSessions = BookStore.getSessionsImmediate(context).distinctBy { it.id }
         val booksById = BookStore.loadAll(context).associateBy { it.id }
         cachedEvents?.filter { event ->
             val isLegacyFolio = event.activityType == ActivityType.READING && event.sourceInstrument.equals("FOLIO", ignoreCase = true)
@@ -179,7 +179,7 @@ object TraceLedger {
         // 2. Add canonical Folio ReadingSessions if not already logged in Trace
         readingSessions.filter { it.bookId in booksById && it.timestampMillis in dayStart until dayEnd }.forEach { rs ->
             val id = "folio_${rs.id}"
-            if (combined.none { it.eventId == id || (it.activityType == ActivityType.READING && it.startedAtMillis == rs.timestampMillis) }) {
+            if (combined.none { it.eventId == id }) {
                 val bookTitle = booksById[rs.bookId]?.title ?: "Book Reading"
                 combined.add(
                     TraceEvent(

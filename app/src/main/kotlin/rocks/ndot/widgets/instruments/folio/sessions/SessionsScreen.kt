@@ -113,7 +113,7 @@ fun SessionsScreen(books: List<BookItem>, logs: List<ReadingSessionLog>, light: 
     val timber = style == SessionsStyle.TIMBER_SIGNPOST
     Box(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(),state=listState,
-            contentPadding=PaddingValues(start=12.dp,end=16.dp,top=4.dp,bottom=76.dp)) {
+            contentPadding=PaddingValues(start=12.dp,end=16.dp,top=4.dp,bottom=96.dp)) {
             item(key="controls") {
             Column {
             BoxWithConstraints(Modifier.fillMaxWidth().height(48.dp).padding(horizontal=12.dp)) {
@@ -161,6 +161,7 @@ fun SessionsScreen(books: List<BookItem>, logs: List<ReadingSessionLog>, light: 
                     Box(Modifier.size(26.dp).clickable(enabled=end<today) { val d=end.plusDays(7).coerceAtMost(today); endDay=d.toEpochDay(); selectDay(d) },contentAlignment=Alignment.Center) { Label("›",gold,20) }
                 }
             }
+            Box(Modifier.fillMaxWidth().padding(horizontal = 7.dp, vertical = 4.dp)) {
             SessionRibbon(dayRows, selected, onDay = { d ->
                 val min = when(mode) {
                     SessionsRange.TODAY -> today
@@ -173,31 +174,41 @@ fun SessionsScreen(books: List<BookItem>, logs: List<ReadingSessionLog>, light: 
                 selected=id
                 val index=entries.indexOfFirst { it is HistoryRow && it.log.id==id }
                 if(index>=0) reveal(index + 1)
-            }, day=chosenDay)
-            Label("◂  Scroll days  |  Tap any card to view that day's timeline  ▸",
-                if(light) ink else muted,10, modifier=Modifier.align(Alignment.CenterHorizontally).padding(vertical=4.dp))
+            }, day=chosenDay, light=light)
+            }
+            Label("‹  Scroll days  ·  Tap a card to view its timeline  ›", if (light) ink else muted, 10,
+                modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 5.dp))
             }
             }
                 items(entries,key={ if(it is HistoryRow) "s:${it.log.id}" else "d:$it" }) { item ->
                     if(item is LocalDate) {
                         val group=filtered.filter { it.day==item }
-                        if(filtered.map { it.day }.distinct().size>1) Label("$item · ${group.size} sessions",
-                            if(light) ink else gold,12, modifier=Modifier.padding(vertical=5.dp))
+                        val fmt = java.time.format.DateTimeFormatter.ofPattern("d MMM", Locale.getDefault())
+                        val countLabel = if (group.size == 1) "1 session" else "${group.size} sessions"
+                        if(filtered.map { it.day }.distinct().size>1) Label("${item.format(fmt)} · $countLabel",
+                            if(light) Color(0xFF625B51) else gold,12, modifier=Modifier.padding(top=8.dp, bottom=4.dp))
                     } else if(item is HistoryRow) SessionCard(item,style,selected==item.log.id,light,
                         onSelect={ selected=item.log.id; day=item.day.toEpochDay() },onEdit={ onEdit(item.log) })
                 }
                 if(entries.isEmpty()) item { Label("No sessions in this range",if(light) ink else muted,14,modifier=Modifier.padding(16.dp)) }
         }
-        Box(Modifier.align(Alignment.BottomEnd).padding(16.dp).size(48.dp)
-            .clip(RoundedCornerShape(50)).background(gold).semantics { contentDescription="Add session" }
-            .clickable { onAdd(day) },contentAlignment=Alignment.Center) {
-            Canvas(Modifier.size(20.dp)) {
-                drawLine(dark,Offset(0f,size.height/2),Offset(size.width,size.height/2),2.dp.toPx())
-                drawLine(dark,Offset(size.width/2,0f),Offset(size.width/2,size.height),2.dp.toPx())
-            }
+        Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp)
+            .clip(RoundedCornerShape(8.dp)).background(if (light) Color(0xFFFFFEFA) else Color(0xFF211C15))
+            .border(1.5.dp, if (light) Color(0xFF925707) else gold, RoundedCornerShape(8.dp))
+            .clickable { onAdd(day) }.padding(horizontal = 17.dp, vertical = 12.dp),
+            contentAlignment = Alignment.Center) {
+            Label("+  Add session", if (light) Color(0xFF80500E) else gold, 15)
         }
-        if(undo!=null) Label("Session deleted · Undo",gold,14,modifier=Modifier.align(Alignment.BottomStart)
-            .clickable(onClick=onUndo).padding(12.dp))
+        if(undo!=null) Box(
+            modifier=Modifier.align(Alignment.BottomStart).padding(start=16.dp, bottom=16.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(if(light) Color(0xFFFFFEFA) else Color(0xFF1D1F22))
+                .border(1.dp, if(light) Color(0xFF925707) else gold, RoundedCornerShape(20.dp))
+                .clickable(onClick=onUndo)
+                .padding(horizontal=14.dp, vertical=10.dp)
+        ) {
+            Label("Session deleted · Undo", if(light) Color(0xFF80500E) else gold, 13)
+        }
     }
 }
 

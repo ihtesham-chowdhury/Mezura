@@ -28,9 +28,7 @@ object BreathingProtocols {
         subtitle = "Stress & Mood Reset",
         defaultDurationSeconds = 300L, // 5 minutes
         evidencePill = "STANFORD · BALBAN ET AL. 2023 · 5 MIN",
-        evidenceSheetText = "Clinical Trial: Balban, Neri, Huberman et al. (Cell Reports Medicine, 2023).\n\n" +
-            "Mechanism: The double inhalation re-inflates collapsed pulmonary alveoli, increasing alveolar surface area to rapidly offload accumulated CO2. The prolonged 6-second exhalation triggers the baroreceptor reflex, engaging vagal cholinergic efferents that immediately decelerate heart rate and lower autonomic arousal.\n\n" +
-            "Evidence: 5 minutes daily yielded greater improvements in positive affect and reductions in respiratory rate than mindfulness meditation over a 28-day trial.",
+        evidenceSheetText = "A randomized study compared brief daily breathing exercises with mindfulness over one month. The group practicing longer exhalations showed improvements in mood and breathing rate. Balban et al. (2023), PMID 36630953.",
         phases = listOf(
             BreathPhase(BreathPhaseType.INHALE, 2000L, "INHALE"),
             BreathPhase(BreathPhaseType.INHALE_TOPUP, 1000L, "TOP-UP"),
@@ -44,9 +42,7 @@ object BreathingProtocols {
         subtitle = "Autonomic Resonance",
         defaultDurationSeconds = 600L, // 10 minutes
         evidencePill = "RESONANCE · LABORDE 2022 · 5.5/MIN",
-        evidenceSheetText = "Clinical Framework: Lehrer & Gevirtz (2014); Laborde et al. (Frontiers in Public Health, 2022).\n\n" +
-            "Mechanism: Breathing at ~0.1 Hz (5.5 breaths per minute) synchronizes respiration with the natural resonant oscillation of the arterial baroreflex system. This phase-aligns blood pressure fluctuations with respiratory sinus arrhythmia (RSA), maximizing Heart Rate Variability (HRV).\n\n" +
-            "Evidence: Meta-analyses confirm coherent slow breathing enhances autonomic self-regulation, cognitive flexibility, and executive control under stress.",
+        evidenceSheetText = "Slow breathing has been associated with changes in heart rate variability. Keep the rhythm comfortable. Laborde et al. (2022), PMID 35623448.",
         phases = listOf(
             BreathPhase(BreathPhaseType.INHALE, 5500L, "INHALE"),
             BreathPhase(BreathPhaseType.EXHALE, 5500L, "EXHALE"),
@@ -59,9 +55,7 @@ object BreathingProtocols {
         subtitle = "Equal-Phase Focus",
         defaultDurationSeconds = 300L, // 5 minutes
         evidencePill = "EQUAL-PHASE · ZACCARO ET AL. 2018",
-        evidenceSheetText = "Historical & Clinical Context: Pranayama tradition (Sama Vritti); reviewed in Zaccaro et al. (Frontiers in Human Neuroscience, 2018).\n\n" +
-            "Mechanism: Equal 1:1:1:1 phase ratio balances sympathetic stabilization with post-exhalation CO2 tolerance training. Breath retention after exhale stabilizes blood gas balance and fosters focused parasympathetic tone without inducing drowsiness.\n\n" +
-            "Evidence: Widely utilized in high-performance operational environments (aviation, first responders) to stabilize heart rate and narrow attentional focus prior to complex tasks.",
+        evidenceSheetText = "Breathe in, pause, breathe out, and pause again at a comfortable pace. Box breathing was included in a study comparing breathing techniques. Balban et al. (2023), PMID 36630953.",
         phases = listOf(
             BreathPhase(BreathPhaseType.INHALE, 4000L, "INHALE"),
             BreathPhase(BreathPhaseType.HOLD, 4000L, "HOLD"),
@@ -76,9 +70,7 @@ object BreathingProtocols {
         subtitle = "Wind-Down Pattern",
         defaultDurationSeconds = 300L, // 5 minutes
         evidencePill = "EXTENDED EXHALE · VIERRA 2022",
-        evidenceSheetText = "Clinical Context: Popularized by Dr. Andrew Weil; studied in Vierra et al. (Physiological Reports, 2022).\n\n" +
-            "Mechanism: The 7-second hold increases intrathoracic pressure and allows deep oxygen exchange, while the doubled 8-second slow exhalation strongly activates acetylcholine release onto the sinoatrial node, driving rapid down-regulation of sympathetic tone.\n\n" +
-            "Evidence: Effective as an evening wind-down cue to reduce somatic hyperarousal and prime sleep onset latency.",
+        evidenceSheetText = "A study tested short-term measures including heart rate variability in healthy young adults. It did not establish faster sleep onset. Vierra et al. (2022), PMID 35822447.",
         phases = listOf(
             BreathPhase(BreathPhaseType.INHALE, 4000L, "INHALE"),
             BreathPhase(BreathPhaseType.HOLD, 7000L, "HOLD"),

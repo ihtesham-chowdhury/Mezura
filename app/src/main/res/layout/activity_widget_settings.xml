@@ -15,7 +15,7 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="@string/app_name"
+            android:text="Widgets"
             android:textAppearance="?attr/textAppearanceHeadlineMedium" />
 
         <TextView
@@ -23,57 +23,21 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
             android:layout_marginBottom="4dp"
-            android:text="@string/main_intro"
+            android:text="Choose a widget for your home screen."
             android:textAppearance="?attr/textAppearanceBodyMedium" />
 
-        <!-- ============ APPEARANCE ============ -->
-        <com.google.android.material.card.MaterialCardView
-            style="@style/SettingsCard"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content">
-
-            <LinearLayout style="@style/CardBody">
-
-                <TextView style="@style/CardTitle"
-                    android:layout_width="wrap_content" android:layout_height="wrap_content"
-                    android:text="@string/settings_appearance" />
-
-                <TextView style="@style/CardCaption"
-                    android:layout_width="wrap_content" android:layout_height="wrap_content"
-                    android:text="@string/settings_appearance_caption" />
-
-                <TextView style="@style/SectionLabel"
-                    android:layout_width="wrap_content" android:layout_height="wrap_content"
-                    android:text="@string/settings_colour" />
-
-                <com.google.android.material.chip.ChipGroup
-                    android:id="@+id/colourChipGroup"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    app:singleSelection="true" />
-
-                <TextView style="@style/SectionLabel"
-                    android:layout_width="wrap_content" android:layout_height="wrap_content"
-                    android:text="@string/settings_transparency" />
-
-                <TextView
-                    android:id="@+id/transparencyValue"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:textAppearance="?attr/textAppearanceBodySmall" />
-
-                <com.google.android.material.slider.Slider
-                    android:id="@+id/transparencySlider"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:valueFrom="0"
-                    android:valueTo="100"
-                    android:stepSize="5" />
-            </LinearLayout>
-        </com.google.android.material.card.MaterialCardView>
-
-        <!-- ============ CALENDAR WIDGET ============ -->
-        <com.google.android.material.card.MaterialCardView
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:layout_marginVertical="12dp">
+            <Button android:id="@+id/widgetTime" android:text="Time" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:minWidth="0dp" android:paddingHorizontal="2dp"/>
+            <Button android:id="@+id/widgetCalendar" android:text="Calendar" android:layout_width="0dp" android:layout_weight="1.3" android:layout_height="wrap_content" android:minWidth="0dp" android:paddingHorizontal="2dp"/>
+            <Button android:id="@+id/widgetHabits" android:text="Habits" android:layout_width="0dp" android:layout_weight="1.1" android:layout_height="wrap_content" android:minWidth="0dp" android:paddingHorizontal="2dp"/>
+        </LinearLayout>
+        <LinearLayout android:id="@+id/habitPanel" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="16dp" android:background="#141518">
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Daily habits" android:textSize="21sp" android:textColor="#FFF5E4" android:textStyle="bold"/>
+            <TextView android:id="@+id/habitPreview" android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingVertical="18dp" android:textSize="16sp" android:textColor="#FFCF79" android:lineSpacingExtra="10dp"/>
+            <Button android:id="@+id/editHabits" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Choose habits"/>
+            <Button android:id="@+id/addHabits" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Add to home screen"/>
+        </LinearLayout>
+        <com.google.android.material.card.MaterialCardView android:id="@+id/calendarPanel"
             style="@style/SettingsCard"
             android:layout_width="match_parent"
             android:layout_height="wrap_content">
@@ -122,8 +86,7 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- ============ STOPWATCH ============ -->
-        <com.google.android.material.card.MaterialCardView
+        <com.google.android.material.card.MaterialCardView android:id="@+id/timePanel"
             style="@style/SettingsCard"
             android:layout_width="match_parent"
             android:layout_height="wrap_content">
@@ -168,39 +131,6 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- ============ AGE IN MOTION ============ -->
-        <com.google.android.material.card.MaterialCardView
-            style="@style/SettingsCard"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content">
-
-            <LinearLayout style="@style/CardBody">
-
-                <TextView style="@style/CardTitle"
-                    android:layout_width="wrap_content" android:layout_height="wrap_content"
-                    android:text="Age in Motion" />
-
-                <TextView style="@style/CardCaption"
-                    android:layout_width="wrap_content" android:layout_height="wrap_content"
-                    android:text="Watch yourself age in whichever unit you pick. Tap the widget to cycle units." />
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="horizontal"
-                    android:gravity="center"
-                    android:layout_marginTop="12dp">
-
-                    <ImageView
-                        android:id="@+id/previewAge"
-                        android:layout_width="180dp"
-                        android:layout_height="80dp"
-                        android:scaleType="fitCenter"
-                        android:importantForAccessibility="no" />
-                </LinearLayout>
-            </LinearLayout>
-        </com.google.android.material.card.MaterialCardView>
-
         <!-- ============ SETUP ============ -->
         <com.google.android.material.card.MaterialCardView
             style="@style/SettingsCard"
@@ -215,7 +145,7 @@
 
                 <TextView style="@style/CardCaption"
                     android:layout_width="wrap_content" android:layout_height="wrap_content"
-                    android:text="@string/main_how_to_add_body" />
+                    android:text="Long press an empty space on your home screen and choose Widgets, then Mezura." />
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/grantPermissionsButton"

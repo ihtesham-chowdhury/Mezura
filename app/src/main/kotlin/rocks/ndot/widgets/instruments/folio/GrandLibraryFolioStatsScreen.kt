@@ -5,6 +5,9 @@ import android.graphics.*
 import android.text.TextPaint
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.Canvas
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -17,6 +20,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -79,34 +83,38 @@ object GrandLibraryPayloadCalculator {
     fun compute(
         books: List<BookItem>,
         sessions: List<ReadingSessionLog>,
-        range: FolioStatsRange
+        range: FolioStatsRange,
+        selectedYear: Int = java.time.LocalDate.now().year
     ): GrandLibraryStatsPayload {
         val today = java.time.LocalDate.now()
-        val currentYear = today.year
+        val currentYear = selectedYear.coerceIn(1, today.year)
+        val annualStart = java.time.LocalDate.of(currentYear, 1, 1)
+        val annualEnd = minOf(today, annualStart.plusYears(1).minusDays(1))
+        val endDay = if (range == FolioStatsRange.YEAR) annualEnd else today
         val startDay = when (range) {
             FolioStatsRange.DAYS_7 -> today.minusDays(6)
             FolioStatsRange.DAYS_30 -> today.minusDays(29)
-            FolioStatsRange.YEAR -> today.withDayOfYear(1)
+            FolioStatsRange.YEAR -> annualStart
             FolioStatsRange.ALL -> java.time.LocalDate.MIN
         }
         fun day(ms: Long) = java.time.Instant.ofEpochMilli(ms).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
         val bookMap = books.associateBy { it.id }
-        val live = sessions.filter { it.bookId in bookMap && !day(it.timestampMillis).isBefore(startDay) && !day(it.timestampMillis).isAfter(today) }
+        val live = sessions.filter { it.bookId in bookMap && !day(it.timestampMillis).isBefore(startDay) && !day(it.timestampMillis).isAfter(endDay) }
         val pages = live.sumOf { it.pagesRead }
         val seconds = live.sumOf { it.durationSeconds.coerceAtLeast(0) }
         val paired = live.filter { it.durationSeconds > 0 && it.pagesRead > 0 }
         val pairedSeconds = paired.sumOf { it.durationSeconds }
         val pace = if (pairedSeconds > 0) (paired.sumOf { it.pagesRead } * 3600.0 / pairedSeconds).roundToInt() else 0
         val completed = books.filter { it.isCompletedBook && it.finishedEpochMillis != null }
-        val completions = completed.filter { val d = day(it.finishedEpochMillis!!); !d.isBefore(startDay) && !d.isAfter(today) }
+        val completions = completed.filter { val d = day(it.finishedEpochMillis!!); !d.isBefore(startDay) && !d.isAfter(endDay) }
         val monthly = IntArray(12)
         val monthlyDone = IntArray(12)
-        sessions.filter { it.bookId in bookMap && day(it.timestampMillis).year == currentYear }.forEach { monthly[day(it.timestampMillis).monthValue - 1] += it.pagesRead }
-        completed.filter { day(it.finishedEpochMillis!!).year == currentYear }.forEach { monthlyDone[day(it.finishedEpochMillis!!).monthValue - 1]++ }
+        sessions.filter { it.bookId in bookMap && day(it.timestampMillis) in annualStart..annualEnd }.forEach { monthly[day(it.timestampMillis).monthValue - 1] += it.pagesRead }
+        completed.filter { day(it.finishedEpochMillis!!) in annualStart..annualEnd }.forEach { monthlyDone[day(it.finishedEpochMillis!!).monthValue - 1]++ }
         val byDay = live.groupBy { day(it.timestampMillis) }
-        val velocity = (29 downTo 0).map { offset -> byDay[today.minusDays(offset.toLong())].orEmpty().sumOf { it.pagesRead } }
+        val velocity = (29 downTo 0).map { offset -> byDay[endDay.minusDays(offset.toLong())].orEmpty().sumOf { it.pagesRead } }
         val allDays = sessions.filter { it.bookId in bookMap && (it.pagesRead > 0 || it.durationSeconds > 0) }.map { day(it.timestampMillis) }.toSet()
-        val cadence = (363 downTo 0).map { today.minusDays(it.toLong()) in allDays }
+        val cadence = (363 downTo 0).map { endDay.minusDays(it.toLong()) in allDays }
         val genreGroups = live.groupBy { bookMap[it.bookId]?.categories?.firstOrNull()?.ifBlank { "General" } ?: "General" }
         val genres = genreGroups.map { (name, rows) ->
             val count = rows.sumOf { it.pagesRead }
@@ -825,14 +833,47 @@ fun GrandLibraryFolioStatsScreen(
 ) {
     val context = LocalContext.current
     var selectedRange by remember { mutableStateOf(FolioStatsRange.DAYS_30) }
-    val payload = remember(books, sessions, selectedRange) {
-        GrandLibraryPayloadCalculator.compute(books, sessions, selectedRange)
+    val thisYear = java.time.LocalDate.now().year
+    var annualYear by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(thisYear) }
+    var showYears by remember { mutableStateOf(false) }
+    val firstYear = remember(books, sessions, thisYear) {
+        val stamps = sessions.map { it.timestampMillis } + books.mapNotNull { it.finishedEpochMillis }
+        stamps.filter { it > 0 }.minOrNull()?.let {
+            java.time.LocalDate.ofEpochDay(readingDay(it)).year.coerceIn(1, thisYear)
+        } ?: thisYear
+    }
+    val payload = remember(books, sessions, selectedRange, annualYear) {
+        GrandLibraryPayloadCalculator.compute(books, sessions, selectedRange, annualYear)
+    }
+    if (showYears) {
+        androidx.compose.ui.window.Dialog(onDismissRequest = { showYears = false }) {
+            androidx.compose.foundation.lazy.LazyColumn(
+                Modifier.heightIn(max = 360.dp).background(androidx.compose.ui.graphics.Color(0xFF242019)).padding(16.dp)
+            ) {
+                item {
+                    androidx.compose.foundation.text.BasicText("Reading year",
+                        Modifier.padding(12.dp), style = TextStyle(color = androidx.compose.ui.graphics.Color(0xFFF1C680), fontSize = 19.sp))
+                }
+                items(thisYear - firstYear + 1) { index ->
+                    val year = thisYear - index
+                    androidx.compose.foundation.text.BasicText(
+                        if (year == annualYear) "$year  ✓" else "$year",
+                        Modifier.fillMaxWidth().clickable {
+                            annualYear = year
+                            showYears = false
+                        }.padding(14.dp),
+                        style = TextStyle(color = androidx.compose.ui.graphics.Color(0xFFFFEDD0), fontSize = 16.sp)
+                    )
+                }
+            }
+        }
     }
 
     GrandLibraryFolioStatsScreen(
         payload = payload,
         selectedRange = selectedRange,
         onRangeSelected = { selectedRange = it },
+        onChooseYear = { showYears = true },
         onShareCsvClick = {
             val csv = FolioExporter.generateCsv(context)
             FolioExporter.shareExport(context, csv, "text/csv", "Folio Library CSV")
@@ -854,7 +895,8 @@ fun GrandLibraryFolioStatsScreen(
     onShareJsonClick: () -> Unit,
     soundEnabled: Boolean = true,
     hapticEnabled: Boolean = true,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onChooseYear: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val soundHaptics = remember(context) {
@@ -1002,6 +1044,7 @@ fun GrandLibraryFolioStatsScreen(
                                                 soundHaptics.onVernierDetentLock()
                                             }
                                             onRangeSelected(FolioStatsRange.entries[targetIdx])
+                                            if (FolioStatsRange.entries[targetIdx] == FolioStatsRange.YEAR) onChooseYear?.invoke()
                                             scope.launch {
                                                 rangeIndex.animateTo(
                                                     targetValue = targetIdx.toFloat(),
@@ -1013,6 +1056,7 @@ fun GrandLibraryFolioStatsScreen(
                                         ny in 0.130f..0.240f && nx > 0.50f -> {
                                             soundHaptics.onPocketWatchTick()
                                         }
+                                        nx > 0.77f && ny in 0.535f..0.565f -> onChooseYear?.invoke()
                                         // 3. Monthly Book Spines Tap (Fix 2)
                                         ny in 0.550f..0.665f -> {
                                             val mIdx = (((pos.x - (0.050f * size.width)) / (0.900f * size.width)) * 12f).toInt().coerceIn(0, 11)

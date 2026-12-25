@@ -363,6 +363,7 @@ fun HabitEditorSheet(
     var period by remember { mutableStateOf(habitToEdit?.period ?: Period.DAY) }
     var daysOfWeek by remember { mutableStateOf(habitToEdit?.daysOfWeek ?: setOf(1, 2, 3, 4, 5, 6, 7)) }
     var weight by remember { mutableStateOf(habitToEdit?.weight ?: Weight.STANDARD) }
+    var sourcePicked by remember { mutableStateOf(habitToEdit != null) }
     var autoSource by remember { mutableStateOf(habitToEdit?.autoSource ?: AutoSource.NONE) }
 
     val scrollState = rememberScrollState()
@@ -438,6 +439,7 @@ fun HabitEditorSheet(
                             .background(if (isSel) Ink.AMBER else Ink.SURFACE_2)
                             .clickable {
                                 measure = m
+                                autoSource = AutoSource.NONE
                                 if (m == Measure.MINUTES) unit = "min"
                                 else if (m == Measure.COUNT) unit = "pages"
                                 else unit = "done"
@@ -454,6 +456,31 @@ fun HabitEditorSheet(
             }
 
             Spacer(Modifier.height(12.dp))
+
+            BasicText("PROGRESS SOURCE", style = TextStyle(color = Ink.TEXT_FAINT_V4, fontSize = 10.sp, fontFamily = Fonts.mono))
+            listOf(
+                AutoSource.NONE to "Manual",
+                AutoSource.FOLIO_MINUTES to "Reading time",
+                AutoSource.FOLIO_PAGES to "Pages read",
+                AutoSource.FOLIO_BOOKS_COMPLETED to "Books finished"
+            ).forEach { (source, label) ->
+                BasicText(
+                    (if (source == autoSource) "✓  " else "") + label,
+                    Modifier.fillMaxWidth().clickable {
+                        sourcePicked = true
+                        autoSource = source
+                        if (source == AutoSource.FOLIO_MINUTES) {
+                            measure = Measure.MINUTES
+                            unit = "min"
+                        } else if (source != AutoSource.NONE) {
+                            measure = Measure.COUNT
+                            unit = if (source == AutoSource.FOLIO_PAGES) "pages" else "books"
+                        }
+                    }.padding(vertical = 9.dp),
+                    style = TextStyle(color = if (source == autoSource) Ink.AMBER else Ink.TEXT_WARM, fontSize = 13.sp)
+                )
+            }
+            Spacer(Modifier.height(10.dp))
 
             // Target & Unit
             Row(
@@ -649,7 +676,7 @@ fun HabitEditorSheet(
                                 weight = weight,
                                 autoSource = autoSource
                             )
-                            onSave(habit)
+                            onSave(if(sourcePicked) habit else HabitMasterStore.readingLink(habit.copy(target=1.0)).let { if(it.autoSource==AutoSource.NONE) habit else it })
                         }
                     },
                 contentAlignment = Alignment.Center

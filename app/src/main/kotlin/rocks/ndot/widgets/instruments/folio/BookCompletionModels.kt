@@ -131,8 +131,7 @@ data class BookCompletionStats(
 
     val totalDaysSpan: Int
         get() {
-            val diffMs = max(0L, endDateMillis - startDateMillis)
-            return max(1, TimeUnit.MILLISECONDS.toDays(diffMs).toInt() + 1)
+            return (readingDay(endDateMillis) - readingDay(startDateMillis) + 1L).coerceAtLeast(1L).toInt()
         }
 
     val hoursPart: Int

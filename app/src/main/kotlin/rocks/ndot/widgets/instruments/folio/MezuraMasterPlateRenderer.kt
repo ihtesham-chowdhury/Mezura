@@ -733,7 +733,7 @@ object MezuraMasterPlateRenderer {
             val bloomPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.FILL
                 color = 0x66FF8A22.toInt()
-                maskFilter = BlurMaskFilter(outerR * 0.55f, BlurMaskFilter.Blur.NORMAL)
+                maskFilter = BlurMaskFilter(outerR * 0.34f, BlurMaskFilter.Blur.NORMAL)
             }
             canvas.drawPath(path, bloomPaint)
 
@@ -762,7 +762,13 @@ object MezuraMasterPlateRenderer {
                 style = Paint.Style.FILL
                 color = 0xEEFFFFFF.toInt()
             }
-            canvas.drawCircle(cx, cy, outerR * 0.22f, centerPaint)
+            canvas.save()
+            canvas.clipPath(path)
+            centerPaint.color=0xA0FFEDBD.toInt()
+            for(row in -6..6) for(col in -6..6) {
+                canvas.drawCircle(cx+outerR*col/6f,cy+outerR*row/6f,outerR*.044f,centerPaint)
+            }
+            canvas.restore()
         } else {
             // Unlit recessed gunmetal LED aperture
             val recessedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -774,7 +780,7 @@ object MezuraMasterPlateRenderer {
             val unlitRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
                 strokeWidth = outerR * 0.08f
-                color = 0xFF2D333B.toInt()
+                color = 0xFF806348.toInt()
             }
             canvas.drawPath(path, unlitRimPaint)
         }
@@ -1108,9 +1114,26 @@ object MezuraMasterPlateRenderer {
             c.drawRect(coverSlot.left, coverSlot.top, edge, coverSlot.bottom, binding)
         }
 
-        // 2. Top "BOOK COMPLETED" Header & Flanking Rules:
-        //    DO NOT ERASE OR REDRAW y = 0.00..0.088! "BOOK COMPLETED", both left/right rules,
-        //    and the brass stud are already printed cleanly on style_1.png.
+        // Restore the paper locally, then typeset at export resolution.
+        fun caption(text:String, x:Float, y:Float, width:Float, size:Float=.0145f, tracking:Float=.12f) {
+            eraseCoonsSmooth(working,x-width/2,y-.011f,x+width/2,y+.011f)
+            val p = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+                typeface=if(y<.1f) Typeface.create(Typeface.SERIF,Typeface.BOLD) else Typeface.create("sans-serif-medium",Typeface.NORMAL)
+                color=Color.rgb(38,28,18)
+                textSize=size*h
+                letterSpacing=tracking
+                textAlign=Paint.Align.CENTER
+            }
+            p.textSize *= minOf(1f,width*w*.97f/p.measureText(text))
+            c.drawText(text,x*w,y*h-(p.ascent()+p.descent())/2,p)
+        }
+        caption("BOOK COMPLETED",.5f,.0505f,.293f,.017f,.24f)
+        caption("PAGES READ",.292f,.614f,.162f,.0155f,.20f)
+        caption("TOTAL READING TIME",.772f,.564f,.264f)
+        caption("AVERAGE PAGES / HOUR",.314f,.741f,.277f)
+        caption("MOST PAGES IN ONE DAY",.785f,.741f,.287f)
+        caption("MOST MINUTES IN ONE DAY",.325f,.867f,.312f)
+        caption("LONGEST STREAK",.770f,.859f,.178f,.012f,.11f)
 
         // 3. Right Metadata Column: Larger Title, Brass Bar, Larger Author, Dates & Stars
         //    (Zero erase calls here so no faded streaks ever appear behind MY RATING or stars!)
@@ -1212,11 +1235,6 @@ object MezuraMasterPlateRenderer {
             color = Color.rgb(26, 23, 20)
         )
 
-        // 6. Middle & Bottom Stat Numbers (33, 42, 109):
-        //    DO NOT erase or redraw the static labels ("AVERAGE PAGES / HOUR" at y=0.732f..0.749f,
-        //    "MOST PAGES IN ONE DAY" at y=0.736f..0.748f, "MOST MINUTES IN ONE DAY" at y=0.857f..0.882f).
-        //    Draw ONLY the numbers at yNorm = 0.692f (Row 2) and yNorm = 0.820f (Row 3) so there is
-        //    clean, generous vertical breathing room above the static labels!
         drawPlateText(
             c, w, h,
             text = stats.averagePagesPerHour.toString(),
@@ -1279,7 +1297,7 @@ object MezuraMasterPlateRenderer {
 
         drawPlateText(
             c, w, h,
-            text = "MEZURA  ·  READING RECORD",
+            text = "${reportHostName.uppercase(java.util.Locale.ROOT)}  ·  READING RECORD",
             xNorm = 0.500f,
             yNorm = 0.9362f,
             sizeNormH = 0.0125f,
@@ -1431,9 +1449,9 @@ object MezuraMasterPlateRenderer {
         // Bottom Chassis Footer
         patchHSlice(c, master, w, h, 0.040f, 0.958f, 0.220f, 0.994f, 0.225f, 0.285f)
         patchHSlice(c, master, w, h, 0.295f, 0.958f, 0.705f, 0.994f, 0.225f, 0.285f)
-        drawPlateText(c, w, h, rocks.ndot.widgets.BuildConfig.READING_APP_NAME.uppercase(java.util.Locale.ROOT), 0.055f, 0.968f, 0.008f, Color.rgb(116, 124, 136), Typeface.MONOSPACE, Paint.Align.LEFT, 0.08f)
+        drawPlateText(c, w, h, reportHostName.uppercase(java.util.Locale.ROOT), 0.055f, 0.968f, 0.008f, Color.rgb(116, 124, 136), Typeface.MONOSPACE, Paint.Align.LEFT, 0.08f)
         drawPlateText(c, w, h, "DIGITAL", 0.055f, 0.981f, 0.010f, Color.rgb(134, 142, 154), Typeface.MONOSPACE, Paint.Align.LEFT, 0.08f)
-        drawPlateText(c, w, h, "RECORDED ON ${rocks.ndot.widgets.BuildConfig.READING_APP_NAME.uppercase(java.util.Locale.ROOT)}", 0.500f, 0.976f, 0.014f, Color.rgb(134, 142, 154), Typeface.MONOSPACE, Paint.Align.CENTER, 0.14f)
+        drawPlateText(c, w, h, "RECORDED ON ${reportHostName.uppercase(java.util.Locale.ROOT)}", 0.500f, 0.976f, 0.014f, Color.rgb(134, 142, 154), Typeface.MONOSPACE, Paint.Align.CENTER, 0.14f)
     }
     // 3. WARM PARCHMENT CLIPBOARD & CHARCOAL BENTO (`style_3.jpg`)
     // =========================================================================
@@ -1504,7 +1522,7 @@ object MezuraMasterPlateRenderer {
         drawPlateText(c, w, h, streakLbl, 0.836f, 0.808f, 0.034f, Color.rgb(214, 138, 56), Typeface.DEFAULT_BOLD, Paint.Align.CENTER)
 
         eraseCoonsSmooth(working, 0.605f, 0.868f, 0.725f, 0.896f)
-        drawPlateText(c, w, h, rocks.ndot.widgets.BuildConfig.READING_APP_NAME.uppercase(java.util.Locale.ROOT), 0.665f, 0.883f, 0.012f, Color.rgb(95, 98, 104), Typeface.create(Typeface.SERIF, Typeface.BOLD), Paint.Align.CENTER, 0.14f)
+        drawPlateText(c, w, h, reportHostName.uppercase(java.util.Locale.ROOT), 0.665f, 0.883f, 0.012f, Color.rgb(95, 98, 104), Typeface.create(Typeface.SERIF, Typeface.BOLD), Paint.Align.CENTER, 0.14f)
     }
 
     // =========================================================================
@@ -1577,7 +1595,7 @@ object MezuraMasterPlateRenderer {
         drawPlateText(c, w, h, streakLbl, 0.788f, 0.776f, 0.026f, Color.rgb(245, 220, 150), Typeface.DEFAULT_BOLD, Paint.Align.CENTER)
 
         c.drawRect(0.268f * w, 0.912f * h, 0.732f * w, 0.946f * h, Paint().apply { color = Color.rgb(11, 19, 38) })
-        drawPlateText(c, w, h, "${rocks.ndot.widgets.BuildConfig.READING_APP_NAME.uppercase(java.util.Locale.ROOT)} CELESTIAL ATLAS", 0.500f, 0.929f, 0.0185f, Color.rgb(232, 200, 125), serifBold, Paint.Align.CENTER, 0.10f)
+        drawPlateText(c, w, h, "${reportHostName.uppercase(java.util.Locale.ROOT)} CELESTIAL ATLAS", 0.500f, 0.929f, 0.0185f, Color.rgb(232, 200, 125), serifBold, Paint.Align.CENTER, 0.10f)
     }
 
     // =========================================================================
@@ -1660,10 +1678,10 @@ object MezuraMasterPlateRenderer {
         drawPlateText(c, w, h, streakLbl, 0.832f, 0.808f, 0.034f, Color.rgb(22, 35, 52), Typeface.DEFAULT_BOLD, Paint.Align.CENTER)
 
         eraseCoonsSmooth(working, 0.425f, 0.946f, 0.565f, 0.985f)
-        drawPlateText(c, w, h, rocks.ndot.widgets.BuildConfig.READING_APP_NAME, 0.495f, 0.966f, 0.024f, Color.rgb(58, 67, 78), Typeface.DEFAULT_BOLD, Paint.Align.CENTER)
+        drawPlateText(c, w, h, reportHostName, 0.495f, 0.966f, 0.024f, Color.rgb(58, 67, 78), Typeface.DEFAULT_BOLD, Paint.Align.CENTER)
 
         eraseCoonsSmooth(working, 0.605f, 0.910f, 0.725f, 0.938f)
-        drawPlateText(c, w, h, rocks.ndot.widgets.BuildConfig.READING_APP_NAME.uppercase(java.util.Locale.ROOT), 0.665f, 0.925f, 0.010f, Color.rgb(175, 164, 148), Typeface.create(Typeface.SERIF, Typeface.BOLD), Paint.Align.CENTER, 0.14f)
+        drawPlateText(c, w, h, reportHostName.uppercase(java.util.Locale.ROOT), 0.665f, 0.925f, 0.010f, Color.rgb(175, 164, 148), Typeface.create(Typeface.SERIF, Typeface.BOLD), Paint.Align.CENTER, 0.14f)
     }
 
     // =========================================================================
@@ -1782,7 +1800,7 @@ object MezuraMasterPlateRenderer {
 
         // Footer: Mezura wordmark
         eraseCoonsSmooth(working, 0.400f, 0.938f, 0.600f, 0.985f)
-        drawPlateText(c, w, h, rocks.ndot.widgets.BuildConfig.READING_APP_NAME, 0.500f, 0.962f, 0.026f, Color.rgb(216, 220, 230), Typeface.DEFAULT_BOLD, Paint.Align.CENTER)
+        drawPlateText(c, w, h, reportHostName, 0.500f, 0.962f, 0.026f, Color.rgb(216, 220, 230), Typeface.DEFAULT_BOLD, Paint.Align.CENTER)
     }
 
     /**
@@ -1891,7 +1909,7 @@ object MezuraMasterPlateRenderer {
         drawPlateText(c, w, h, "MAX MINS/DAY", 0.815f, 0.856f, 0.0145f, Color.rgb(28, 25, 21), serifReg, Paint.Align.CENTER)
 
         eraseCoonsSmooth(working, 0.340f, 0.960f, 0.660f, 0.992f)
-        drawPlateText(c, w, h, "MEZURA ATLAS", 0.500f, 0.976f, 0.019f, Color.rgb(140, 125, 104), serifBold, Paint.Align.CENTER, 0.22f)
+        drawPlateText(c, w, h, "${reportHostName.uppercase(java.util.Locale.ROOT)} ATLAS", 0.500f, 0.976f, 0.019f, Color.rgb(140, 125, 104), serifBold, Paint.Align.CENTER, 0.22f)
     }
 
     // =========================================================================
@@ -1945,7 +1963,7 @@ object MezuraMasterPlateRenderer {
 
         // 3. Header & Metadata (Unchanged from working v1.0.9 layout, with NO seconds in time)
         eraseCoonsSmooth(working, 0.760f, 0.045f, 0.935f, 0.075f)
-        drawPlateText(c, w, h, rocks.ndot.widgets.BuildConfig.READING_APP_NAME.uppercase(java.util.Locale.ROOT), 0.922f, 0.060f, 0.016f, Color.rgb(158, 132, 108), Typeface.DEFAULT_BOLD, Paint.Align.RIGHT, 0.14f)
+        drawPlateText(c, w, h, reportHostName.uppercase(java.util.Locale.ROOT), 0.922f, 0.060f, 0.016f, Color.rgb(158, 132, 108), Typeface.DEFAULT_BOLD, Paint.Align.RIGHT, 0.14f)
 
         val bottomY = drawPlateAutoFitTitle(c, w, h, stats.bookTitle, 0.485f, 0.195f, 0.435f, 0.044f, Color.rgb(255, 248, 240), Typeface.DEFAULT_BOLD, maxLines = 2)
         drawPlateText(c, w, h, stats.authorName, 0.485f, (bottomY + 0.032f).coerceAtMost(0.365f), 0.028f, Color.rgb(224, 200, 178), Typeface.DEFAULT)
@@ -1961,7 +1979,7 @@ object MezuraMasterPlateRenderer {
         }
 
         drawPlateText(c, w, h, stats.startDateFormatted, 0.078f, 0.542f, 0.015f, Color.rgb(200, 175, 150), Typeface.DEFAULT_BOLD, Paint.Align.LEFT, 0.08f)
-        drawPlateText(c, w, h, "${stats.longestStreakDays} DAYS", 0.500f, 0.542f, 0.015f, Color.rgb(230, 208, 186), Typeface.DEFAULT_BOLD, Paint.Align.CENTER, 0.12f)
+        drawPlateText(c, w, h, "${stats.totalDaysSpan} ${if (stats.totalDaysSpan == 1) "DAY" else "DAYS"}", 0.500f, 0.542f, 0.015f, Color.rgb(230, 208, 186), Typeface.DEFAULT_BOLD, Paint.Align.CENTER, 0.12f)
         drawPlateText(c, w, h, stats.endDateFormatted, 0.922f, 0.542f, 0.015f, Color.rgb(200, 175, 150), Typeface.DEFAULT_BOLD, Paint.Align.RIGHT, 0.08f)
 
         val totalMins = stats.totalReadingMinutes.coerceAtLeast(0)
@@ -1970,14 +1988,14 @@ object MezuraMasterPlateRenderer {
         drawPlateText(c, w, h, stats.totalPagesRead.toString(), 0.078f, 0.685f, 0.095f, Color.rgb(242, 156, 80), Typeface.DEFAULT_BOLD)
         drawPlateText(c, w, h, timeNoSeconds, 0.478f, 0.692f, 0.048f, Color.rgb(240, 149, 69), Typeface.DEFAULT_BOLD)
 
-        drawPlateText(c, w, h, "${stats.averagePagesPerHour} pages/h", 0.078f, 0.848f, 0.024f, Color.rgb(255, 248, 240), Typeface.DEFAULT_BOLD)
-        drawPlateText(c, w, h, "${stats.mostPagesInOneDay} pages", 0.306f, 0.848f, 0.024f, Color.rgb(255, 248, 240), Typeface.DEFAULT_BOLD)
-        drawPlateText(c, w, h, "${stats.mostMinutesInOneDay} min", 0.518f, 0.848f, 0.024f, Color.rgb(255, 248, 240), Typeface.DEFAULT_BOLD)
+        drawPlateText(c, w, h, "${stats.averagePagesPerHour} pages/h", 0.078f, 0.832f, 0.020f, Color.rgb(255, 248, 240), Typeface.DEFAULT_BOLD)
+        drawPlateText(c, w, h, "${stats.mostPagesInOneDay} pages", 0.306f, 0.832f, 0.020f, Color.rgb(255, 248, 240), Typeface.DEFAULT_BOLD)
+        drawPlateText(c, w, h, "${stats.mostMinutesInOneDay} min", 0.518f, 0.832f, 0.020f, Color.rgb(255, 248, 240), Typeface.DEFAULT_BOLD)
         val dayUnit = if (stats.longestStreakDays == 1) "day" else "days"
-        drawPlateText(c, w, h, "${stats.longestStreakDays} $dayUnit", 0.730f, 0.848f, 0.024f, Color.rgb(240, 149, 69), Typeface.DEFAULT_BOLD)
+        drawPlateText(c, w, h, "${stats.longestStreakDays} $dayUnit", 0.730f, 0.832f, 0.020f, Color.rgb(240, 149, 69), Typeface.DEFAULT_BOLD)
 
-        eraseCoonsSmooth(working, 0.348f, 0.932f, 0.652f, 0.968f)
-        drawPlateText(c, w, h, "RECORDED ON ${rocks.ndot.widgets.BuildConfig.READING_APP_NAME.uppercase(java.util.Locale.ROOT)}", 0.500f, 0.948f, 0.014f, Color.rgb(140, 114, 90), Typeface.DEFAULT_BOLD, Paint.Align.CENTER, 0.16f)
+        eraseCoonsSmooth(working, 0.345f, 0.926f, 0.655f, 0.973f)
+        drawPlateText(c, w, h, "RECORDED ON ${reportHostName.uppercase(java.util.Locale.ROOT)}", 0.500f, 0.948f, 0.013f, Color.rgb(203, 175, 146), Typeface.DEFAULT_BOLD, Paint.Align.CENTER, 0.16f)
     }
     // 9. ORBITAL TELEMETRY & CYAN-AMBER BLUEPRINT RADAR (`style_9.jpg`)
     // =========================================================================
@@ -2032,7 +2050,7 @@ object MezuraMasterPlateRenderer {
         c.drawRect(0.285f * w, 0.926f * h, 0.715f * w, 0.972f * h, Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE; strokeWidth = 0.002f * h; color = Color.rgb(72, 176, 255)
         })
-        drawPlateText(c, w, h, "MEZURA TELEMETRY", 0.500f, 0.949f, 0.021f, Color.rgb(102, 194, 255), Typeface.MONOSPACE, Paint.Align.CENTER, 0.14f)
+        drawPlateText(c, w, h, "${reportHostName.uppercase(java.util.Locale.ROOT)} TELEMETRY", 0.500f, 0.949f, 0.021f, Color.rgb(102, 194, 255), Typeface.MONOSPACE, Paint.Align.CENTER, 0.14f)
     }
 }
 

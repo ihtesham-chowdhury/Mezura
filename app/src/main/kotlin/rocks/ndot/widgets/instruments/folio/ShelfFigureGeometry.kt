@@ -8,8 +8,9 @@ data class FigureSpec(val width: Float, val height: Float, val clearance: Float)
     val footprint: Dp get() = (width + clearance * 2).dp
 }
 fun figureSpec(type: BookcaseFigurineType): FigureSpec = when(type) {
-    BookcaseFigurineType.CALICO_CAT, BookcaseFigurineType.SITTING_CAT -> FigureSpec(53f,85f,7f)
-    BookcaseFigurineType.OWL_BOOKENDS -> FigureSpec(46f,66f,7f)
+    BookcaseFigurineType.CALICO_CAT, BookcaseFigurineType.SITTING_CAT -> FigureSpec(79f,85f,7f)
+    BookcaseFigurineType.GINGER_CAT -> FigureSpec(69f,85f,7f)
+    BookcaseFigurineType.OWL_BOOKENDS, BookcaseFigurineType.CARAMEL_OWLET -> FigureSpec(46f,66f,7f)
     BookcaseFigurineType.BANKERS_LAMP -> FigureSpec(59f,72f,8f)
     BookcaseFigurineType.PILLAR_CANDLE -> FigureSpec(44f,48f,6f)
     BookcaseFigurineType.BRASS_HOURGLASS, BookcaseFigurineType.CRESCENT_MOON -> FigureSpec(38f,64f,6f)

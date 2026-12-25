@@ -174,17 +174,17 @@ fun BreathingScreen() {
             var lastNanos = System.nanoTime()
             while (engineState == BreathingEngine.State.RUNNING) {
                 withFrameNanos { nowNanos ->
-                    val deltaMs = ((nowNanos - lastNanos) / 1_000_000L).coerceIn(1L, 100L)
+                    val elapsedMs = ((nowNanos - lastNanos) / 1_000_000L).coerceAtLeast(0L)
                     lastNanos = nowNanos
-                    animTimeSec += deltaMs / 1000f
+                    animTimeSec += elapsedMs.coerceAtMost(100L) / 1000f
 
-                    engine.tick(context, deltaMs)
+                    engine.tick(context, elapsedMs)
                     engineState = engine.state
                     sessionRemainingMs = engine.sessionRemainingMs
                     completedCycles = engine.completedCycles
 
                     if (engineState == BreathingEngine.State.COMPLETED) {
-                        val durationSec = (currentProtocol.defaultDurationSeconds - sessionRemainingMs / 1000).toInt()
+                        val durationSec = ((engine.sessionDurationSeconds * 1000L - sessionRemainingMs) / 1000L).toInt()
                         saveSessionLog(context, currentProtocol.id, durationSec)
                         recentSessionsDays = loadRecentSessionDays(context)
                         showCompletionCard = true
@@ -217,9 +217,9 @@ fun BreathingScreen() {
             var lastNanos = System.nanoTime()
             while (engineState == BreathingEngine.State.IDLE || engineState == BreathingEngine.State.PAUSED) {
                 withFrameNanos { nowNanos ->
-                    val deltaMs = ((nowNanos - lastNanos) / 1_000_000L).coerceIn(1L, 100L)
+                    val elapsedMs = ((nowNanos - lastNanos) / 1_000_000L).coerceAtLeast(0L)
                     lastNanos = nowNanos
-                    animTimeSec += deltaMs / 1000f
+                    animTimeSec += elapsedMs.coerceAtMost(100L) / 1000f
                 }
             }
         }
@@ -401,29 +401,15 @@ fun BreathingScreen() {
 
             Spacer(Modifier.height(8.dp))
 
-            // Evidence Pill (Tap opens citation sheet)
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(Ink.SURFACE_1)
-                    .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(999.dp))
-                    .clickable { showEvidenceSheet = true }
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    BasicText("ⓘ ", style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 11.sp))
-                    BasicText(
-                        text = currentProtocol.evidencePill,
-                        style = TextStyle(
-                            color = Ink.TEXT_MUTED_V4,
-                            fontSize = 10.sp,
-                            fontFamily = Fonts.mono
-                        )
-                    )
-                }
+            Row(Modifier.clip(RoundedCornerShape(16.dp)).background(Color(0xFF0F2026))
+                .border(1.dp,Color(0xFF31535B),RoundedCornerShape(16.dp))
+                .clickable { showEvidenceSheet=true }.padding(horizontal=16.dp,vertical=11.dp),
+                verticalAlignment=Alignment.CenterVertically) {
+                BasicText("About this technique", style=TextStyle(color=Ink.BREATH_IN,fontSize=13.sp,fontWeight=FontWeight.Medium))
+                Spacer(Modifier.width(12.dp))
+                BasicText("›", style=TextStyle(color=Ink.BREATH_IN,fontSize=18.sp))
             }
-
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
 
             // The Bloom Orb Canvas Area
             Box(
@@ -508,7 +494,7 @@ fun BreathingScreen() {
             val mins = totalSec / 60L
             val secs = totalSec % 60L
             val timeFmt = String.format("%02d:%02d", mins, secs)
-            val cycleEst = max(1, (currentProtocol.defaultDurationSeconds / (currentProtocol.cycleDurationMs / 1000)).toInt())
+            val cycleEst = max(1, ((engine.sessionDurationSeconds * 1000L + currentProtocol.cycleDurationMs - 1) / currentProtocol.cycleDurationMs).toInt())
 
             BasicText(
                 text = "$timeFmt · CYCLE $completedCycles / $cycleEst",
@@ -661,7 +647,7 @@ fun BreathingScreen() {
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         BasicText(
-                            text = currentProtocol.name.uppercase(),
+                            text = currentProtocol.name, modifier=Modifier.weight(1f),
                             style = TextStyle(color = Ink.BREATH_IN, fontSize = 14.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold)
                         )
                         Box(
@@ -671,12 +657,26 @@ fun BreathingScreen() {
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                         ) {
                             BasicText(
-                                text = "EVIDENCE",
+                                text = "GUIDE",
                                 style = TextStyle(color = Ink.BRASS, fontSize = 9.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold)
                             )
                         }
                     }
                     Spacer(Modifier.height(14.dp))
+                    BasicText(currentProtocol.subtitle,style=TextStyle(color=Ink.TEXT_WARM,fontSize=19.sp,fontWeight=FontWeight.Bold))
+                    Spacer(Modifier.height(14.dp))
+                    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Color(0xFF102229)).padding(16.dp)) {
+                        currentProtocol.phases.forEachIndexed { index,phase ->
+                            Row(Modifier.fillMaxWidth().padding(vertical=6.dp),verticalAlignment=Alignment.CenterVertically) {
+                                BasicText("0"+(index+1),style=TextStyle(color=Ink.BREATH_IN,fontSize=12.sp,fontFamily=Fonts.mono))
+                                BasicText(phase.label,Modifier.weight(1f).padding(horizontal=12.dp),style=TextStyle(color=Ink.TEXT_WARM,fontSize=15.sp))
+                                BasicText((phase.durationMs/1000.0).toString().removeSuffix(".0")+" s",style=TextStyle(color=Ink.BREATH_IN,fontSize=14.sp))
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(18.dp))
+                    BasicText(currentProtocol.evidencePill,style=TextStyle(color=Ink.BREATH_IN,fontSize=12.sp,fontWeight=FontWeight.Bold))
+                    Spacer(Modifier.height(8.dp))
                     BasicText(
                         text = currentProtocol.evidenceSheetText,
                         style = TextStyle(color = Ink.TEXT_WARM, fontSize = 13.sp, fontFamily = FontFamily.Default, lineHeight = 20.sp)
@@ -854,7 +854,8 @@ private fun TheBloomOrbCanvas(
                     }
                     currentPhase.type == BreathPhaseType.INHALE -> {
                         val input = (u * (1f + L) - L * q)
-                        1f + (sRatio - 1f) * smoothstep(input)
+                        val inhaleFraction = if (engine.protocol.id == BreathingProtocols.CYCLIC_SIGH.id) .8f else 1f
+                        1f + (sRatio - 1f) * inhaleFraction * smoothstep(input)
                     }
                     currentPhase.type == BreathPhaseType.INHALE_TOPUP -> {
                         // Extra bloom for top-up
@@ -863,7 +864,7 @@ private fun TheBloomOrbCanvas(
                     }
                     currentPhase.type == BreathPhaseType.HOLD -> {
                         // Gentle shimmer on hold
-                        sRatio + 0.012f * sin(animTimeSec * 1.3f + i * 0.37f)
+                        if (isBox && engine.phaseIndex == 3) 1f else sRatio
                     }
                     else -> { // EXHALE
                         val input = (u * (1f + L) - L * (1f - q))
@@ -887,7 +888,8 @@ private fun TheBloomOrbCanvas(
                 if (isBox && currentPhase.type == BreathPhaseType.HOLD) {
                     val p = 3.5f // exponent
                     val denom = (abs(cosA).pow(p) + abs(sinA).pow(p)).pow(1f / p).coerceAtLeast(0.01f)
-                    r /= denom
+                    val ease = smoothstep((u * 5f).coerceIn(0f, 1f)) * smoothstep(((1f - u) * 5f).coerceIn(0f, 1f))
+                    r /= 1f + (denom - 1f) * ease
                 }
 
                 val dx = center.x + cosA * r

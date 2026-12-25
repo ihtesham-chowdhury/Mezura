@@ -803,6 +803,7 @@ private fun BookcaseShelfRow(
                     }
 
                     is ShelfItemPlan.FigurineItem -> {
+                        val (catMotion, catFrame) = rememberShelfCatMotion(item.type)
 
                         if (!isCoverGallery) {
 
@@ -820,6 +821,7 @@ private fun BookcaseShelfRow(
 
                                 Canvas(modifier = Modifier.fillMaxSize()) {
 
+                                    catFrame.value
                                     BookcaseFigurinesRenderer.drawFigurine(
 
                                         drawScope = this,
@@ -838,6 +840,7 @@ private fun BookcaseShelfRow(
                                         showShadow = showShadows,
 
                                         flameTick = flamePhase,
+                                        motion = catMotion,
 
                                         hasBacklight = isDarkWall,
 
@@ -907,9 +910,9 @@ private fun BookcaseShelfRow(
 
                 val plaqueW = plaqueWdp.toPx()
 
-                val plaqueH = 34.dp.toPx()
+                val plaqueH = 17.dp.toPx()
 
-                val plaqueY = yLedgeTop + (ledgeHpx * 0.58f)
+                val plaqueY = yLedgeTop + (ledgeHpx * 0.62f)
 
                 BookcaseThemeEngine.drawBrassPlaque(
 
@@ -1015,6 +1018,7 @@ private fun EmptyBookcaseShelfRow(
         }
 
         if (figurine != BookcaseFigurineType.NONE) {
+            val (catMotion, catFrame) = rememberShelfCatMotion(figurine)
 
             Box(
 
@@ -1032,11 +1036,13 @@ private fun EmptyBookcaseShelfRow(
 
                 Canvas(modifier = Modifier.fillMaxSize()) {
 
+                    catFrame.value
                     BookcaseFigurinesRenderer.drawFigurine(
 
                         drawScope = this,
 
                         type = figurine,
+                        motion = catMotion,
 
                         x = 0f,
 
@@ -1088,7 +1094,7 @@ private fun EmptyBookcaseShelfRow(
 
                 val plaqueW = plaqueWdp.toPx()
 
-                val plaqueH = 34.dp.toPx()
+                val plaqueH = 17.dp.toPx()
 
                 val plaqueY = 0f + (ledgeHpx * 0.58f)
 
@@ -1832,21 +1838,36 @@ private fun LeaningPairItem(
     onClick: (BookItem) -> Unit,
     onLongClick: (BookItem) -> Unit
 ) {
-    Row(
-        modifier = Modifier.width(slotWidth).height(154.dp)
-            .padding(start = if (leanLeft) 16.dp else 0.dp, end = if (leanLeft) 0.dp else 16.dp),
-        verticalAlignment = Alignment.Bottom,
-        horizontalArrangement = Arrangement.spacedBy(2.dp)
-    ) {
+    val context = LocalContext.current
+    val widths = books.map { ShelfCompositionEngine.estimateSpineWidth(it).value }
+    val heights = books.map { book ->
+        if (alignTops) 142f else BookSpinePaletteExtractor.getSpineSpec(context, book).heightDp.value.coerceAtMost(151f)
+    }
+    val support = if (leanLeft) 0 else books.lastIndex
+    val face = if (leanLeft) widths.firstOrNull() ?: 0f else slotWidth.value - (widths.lastOrNull() ?: 0f)
+    val order = if (leanLeft) listOf(1, 2) else listOf(1, 0)
+    val supported = if (books.size == 3) ShelfContact.fit(
+        supportHeight = heights[support].toDouble(),
+        near = ShelfContact.Shape(widths[order[0]].toDouble(), heights[order[0]].toDouble()),
+        far = ShelfContact.Shape(widths[order[1]].toDouble(), heights[order[1]].toDouble()),
+        room = (slotWidth.value - widths[support] - 2f).toDouble(), headroom = 154.0
+    ) else null
+    Box(Modifier.width(slotWidth).height(154.dp)) {
         books.forEachIndexed { index, book ->
-            Box(Modifier.graphicsLayer {
-                val angle = 5f
-                rotationZ = if (leanLeft) -angle else angle
+            val tilt = supported?.books?.getOrNull(order.indexOf(index))
+            val left = when {
+                tilt != null && leanLeft -> face + tilt.footX.toFloat()
+                tilt != null -> face - tilt.footX.toFloat() - widths[index]
+                supported != null && !leanLeft -> slotWidth.value - widths[index]
+                else -> widths.take(index).sum() + index * 2f
+            }
+            Box(Modifier.align(Alignment.BottomStart).offset(x = left.dp).graphicsLayer {
+                rotationZ = if (tilt == null) 0f else supported!!.degrees.toFloat() * if (leanLeft) -1f else 1f
                 transformOrigin = TransformOrigin(if (leanLeft) 0f else 1f, 1f)
             }) {
                 VerticalSpineItem(
                     book = book,
-                    plannedWidth = ShelfCompositionEngine.estimateSpineWidth(book),
+                    plannedWidth = widths[index].dp,
                     bengaliTypeface = bengaliTypeface,
                     bookcaseRevision = bookcaseRevision,
                     alignTops = alignTops,
@@ -1981,11 +2002,11 @@ private fun ReadingRoomDecor(
             val floor = size.height - ledgeHeight
             val plantWidth = 88.dp.toPx().coerceAtMost(size.width * .28f)
             val plantHeight = 83.dp.toPx()
-            BookcaseFigurinesRenderer.drawFigurine(this, BookcaseFigurineType.POTTED_POTHOS,
-                size.width - plantWidth - 14.dp.toPx(), floor - plantHeight, plantWidth, plantHeight,
-                prefs.showShadows, context = context)
             BookcaseThemeEngine.drawWoodenLedge(this, ledge, floor, ledgeHeight, size.width,
                 showShadow = prefs.showShadows)
+            BookcaseFigurinesRenderer.drawFigurine(this, BookcaseFigurineType.POTTED_POTHOS,
+                size.width - plantWidth - 14.dp.toPx(), floor + ledgeHeight * .12f - plantHeight, plantWidth, plantHeight,
+                prefs.showShadows, context = context)
         }
         Column(
             Modifier.align(Alignment.CenterStart).fillMaxWidth(.64f).padding(start = 28.dp, bottom = 14.dp),

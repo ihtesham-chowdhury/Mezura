@@ -88,7 +88,15 @@
             </intent-filter>
         </receiver>
 
-        <!-- Widgets: Stopwatch, Age in Motion, Calendar Month & Week -->
+        <!-- Widgets: Stopwatch, Habits, Calendar Month & Week -->
+        <activity android:name=".widgets.HabitsWidgetConfigActivity" android:exported="true">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" /></intent-filter>
+        </activity>
+        <receiver android:name=".widgets.HabitWidgetActionReceiver" android:exported="false" />
+        <receiver android:name=".widgets.HabitsWidgetProvider" android:exported="false" android:label="Habits">
+            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_habits_info" />
+        </receiver>
         <receiver android:name=".widgets.StopwatchWidgetProvider" android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
@@ -96,12 +104,7 @@
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_stopwatch_info" />
         </receiver>
 
-        <receiver android:name=".widgets.AgeWidgetProvider" android:exported="true">
-            <intent-filter>
-                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-            </intent-filter>
-            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_age_info" />
-        </receiver>
+
 
         <receiver android:name=".widgets.CalendarMonthWidgetProvider" android:exported="false">
             <intent-filter>

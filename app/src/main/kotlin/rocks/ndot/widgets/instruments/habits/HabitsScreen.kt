@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
@@ -116,6 +117,10 @@ fun HabitsScreen() {
         achievements = HabitMasterStore.getAchievements(context)
     }
 
+    val storeVersion by HabitMasterStore.revision.collectAsState()
+    LaunchedEffect(storeVersion) { refreshData() }
+    val readings by rocks.ndot.widgets.instruments.folio.BookStore.sessionsFlow.collectAsState()
+    val readingBooks by rocks.ndot.widgets.instruments.folio.BookStore.booksFlow.collectAsState()
     val today = remember { HabitMasterStore.today() }
     var selectedDay by remember { mutableLongStateOf(today) }
     var weekOffset by remember { mutableIntStateOf(0) }
@@ -141,9 +146,9 @@ fun HabitsScreen() {
     var summaryHeaderCenter by remember { mutableStateOf(Offset.Zero) }
 
     // Economy calculations from HabitMasterStore & ScoreEngine
-    val lifetimeBricks = remember(entries, achievements) { HabitMasterStore.calculateLifetimeBricks(context) }
-    val todayEarned = remember(entries) { HabitMasterStore.getTodayBricks(context) }
-    val isGoldDay = remember(habits, entries, today) {
+    val lifetimeBricks = remember(habits, entries, achievements, readings, readingBooks) { HabitMasterStore.calculateLifetimeBricks(context) }
+    val todayEarned = remember(habits, entries, readings, readingBooks) { HabitMasterStore.getTodayBricks(context) }
+    val isGoldDay = remember(habits, entries, today, readings, readingBooks) {
         val dow = LocalDate.ofEpochDay(today).dayOfWeek.value
         val scheduled = habits.filter { it.period == Period.DAY && dow in it.daysOfWeek }
         if (scheduled.isEmpty()) false
@@ -155,7 +160,7 @@ fun HabitsScreen() {
                 totalW += w
                 val qManual = entries.filter { it.habitId == h.id && it.epochDay == today && it.kind == EntryKind.LOG }.sumOf { it.quantity }
                 val qAuto = HabitMasterStore.getAutoSourceQuantity(context, h.autoSource, today)
-                val q = qManual + qAuto
+                val q = maxOf(qManual, qAuto)
                 val r = if (h.target > 0.0) q / h.target else 0.0
                 creditW += w * ScoreEngine.credit(r)
             }
@@ -169,7 +174,7 @@ fun HabitsScreen() {
     val currentTitle = remember(buildingsBuilt) { CityTitle.forCount(buildingsBuilt) }
     val (progressBricks, nextCost) = remember(lifetimeBricks) { CityModel.bricksToNextBuilding(lifetimeBricks) }
     val currentYear = remember(today) { LocalDate.ofEpochDay(today).year }
-    val goldDaysCount = remember(habits, entries, currentYear) {
+    val goldDaysCount = remember(habits, entries, currentYear,readings,readingBooks) {
         CityModel.countGoldDaysThisYear(habits, entries, currentYear) { hId, d ->
             val h = habits.firstOrNull { it.id == hId }
             if (h != null) HabitMasterStore.getAutoSourceQuantity(context, h.autoSource, d) else 0.0
@@ -180,7 +185,7 @@ fun HabitsScreen() {
     }
 
     // Show-up streak (flame in header)
-    val showUpStreak = remember(habits, entries, today) {
+    val showUpStreak = remember(habits, entries, today, readings, readingBooks) {
         ScoreEngine.calculateShowUpStreak(habits, entries, today) { hId, d ->
             val h = habits.firstOrNull { it.id == hId }
             if (h != null) HabitMasterStore.getAutoSourceQuantity(context, h.autoSource, d) else 0.0
@@ -204,7 +209,12 @@ fun HabitsScreen() {
     var undoEntryId by remember { mutableStateOf<String?>(null) }
     var undoMessage by remember { mutableStateOf<String?>(null) }
 
+    val reward = remember { Animatable(0f) }
     fun triggerCompletionParticles(origin: Offset) {
+        scope.launch {
+            reward.animateTo(1f,tween(145))
+            reward.animateTo(0f,tween(850))
+        }
         Feedback.pop(context)
         val target = if (summaryHeaderCenter != Offset.Zero) summaryHeaderCenter else Offset(200f, 160f)
         val newParticles = (0 until 4).map { i ->
@@ -231,12 +241,27 @@ fun HabitsScreen() {
         }
     }
 
+    val habitGlow = remember { Animatable(0f) }
+    var previousReadingWins by remember { mutableStateOf<Set<String>?>(null) }
+    LaunchedEffect(readings,readingBooks,habits,today) {
+        val met=habits.filter { it.autoSource != AutoSource.NONE && it.period==Period.DAY &&
+            HabitMasterStore.getDayTotalQuantity(context,it.id,today)>=it.target }.map { it.id }.toSet()
+        if(previousReadingWins?.let { (met-it).isNotEmpty() }==true) triggerCompletionParticles(summaryHeaderCenter)
+        previousReadingWins=met
+    }
+    LaunchedEffect(Unit) { habitGlow.animateTo(1f, tween(320)) }
     LightChrome(false)
 
     Box(
         Modifier
             .fillMaxSize()
-            .background(Ink.Black)
+            .background(androidx.compose.ui.graphics.Brush.verticalGradient(
+                listOf(Color(0xFF815105), Color(0xFF251908), Color(0xFF171009)),
+            ))
+            .background(androidx.compose.ui.graphics.Brush.radialGradient(
+                listOf(Color(0xFFFFC245).copy(alpha = .24f * habitGlow.value + .55f * reward.value), Color.Transparent),
+                center = Offset.Unspecified, radius = Float.POSITIVE_INFINITY
+            ))
             .ndotScreenInsets()
     ) {
         Column(Modifier.fillMaxSize()) {
@@ -341,7 +366,7 @@ fun HabitsScreen() {
                             onToggleDone = { habit, origin ->
                                 HabitMasterStore.toggleDoneHabit(context, habit.id, selectedDay)
                                 refreshData()
-                                triggerCompletionParticles(origin)
+                                if(HabitMasterStore.getDayTotalQuantity(context,habit.id,selectedDay)>=habit.target) triggerCompletionParticles(origin)
                             },
                             onRestDay = { habit ->
                                 HabitMasterStore.logEntry(context, habit.id, selectedDay, 0.0, EntryKind.REST)
@@ -709,6 +734,8 @@ private fun TodayTabContent(
 
     val dayOfWeekVal = todayDate.dayOfWeek.value // 1 = Mon, 7 = Sun
     val baseMonday = todayEpoch - (dayOfWeekVal - 1) + weekOffset * 7
+    val updates by HabitMasterStore.revision.collectAsState()
+    val readingUpdates by rocks.ndot.widgets.instruments.folio.BookStore.sessionsFlow.collectAsState()
     val weekDays = remember(baseMonday) { (0 until 7).map { baseMonday + it } }
 
     val dayHabits = remember(habits) { habits.filter { it.period == Period.DAY } }
@@ -746,7 +773,7 @@ private fun TodayTabContent(
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(12.dp))
-                            .background(if (isSelected) Ink.AMBER else if (isToday) Color(0x18FFFFFF) else Color.Transparent)
+                            .background(if (isSelected) Ink.AMBER else if (isToday) Ink.SURFACE_3 else Ink.SURFACE_1)
                             .border(
                                 1.dp,
                                 if (isSelected) Ink.AMBER else if (isToday) Ink.HAIRLINE_V4 else Color.Transparent,
@@ -781,6 +808,7 @@ private fun TodayTabContent(
 
         // 2. The Day Bar (Linear meter + flame streak counter)
         item {
+            updates; readingUpdates
             val metCount = scheduledDayHabits.count { h ->
                 val q = HabitMasterStore.getDayTotalQuantity(context, h.id, selectedDay)
                 ScoreEngine.qualifies(q, h.minimum, h.target)
@@ -882,7 +910,7 @@ private fun TodayTabContent(
         // 3. Practice Header
         item {
             Spacer(Modifier.height(4.dp))
-            BasicText("PRACTICE", style = TextStyle(color = Ink.TEXT_FAINT_V4, fontSize = 10.sp, fontFamily = Fonts.mono))
+            BasicText("PRACTICE", style = TextStyle(color = Ink.TEXT_WARM, fontSize = 10.sp, fontFamily = Fonts.mono))
         }
 
         // 4. Daily Habit Rows (QuantityTrack)
@@ -928,49 +956,6 @@ private fun TodayTabContent(
             }
         }
 
-        // 6. Dream Steps on Today (At most 3 rows)
-        val activeDreams = dreams.filter { it.status == DreamStatus.ACTIVE }
-        if (activeDreams.isNotEmpty()) {
-            item {
-                Spacer(Modifier.height(8.dp))
-                BasicText("DREAM STEPS", style = TextStyle(color = Ink.TEXT_FAINT_V4, fontSize = 10.sp, fontFamily = Fonts.mono))
-            }
-            items(activeDreams.take(3), key = { it.id }) { dream ->
-                val nextRung = dream.rungs.firstOrNull { !it.isDone }
-                if (nextRung != null) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(Ink.SURFACE_1)
-                            .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(12.dp))
-                            .clickable {
-                                HabitMasterStore.toggleDreamRung(context, dream.id, nextRung.id)
-                                Feedback.tick(context)
-                            }
-                            .padding(12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            BasicText(dream.name, style = TextStyle(color = Ink.TEXT_WARM, fontSize = 13.sp, fontWeight = FontWeight.Bold))
-                            Spacer(Modifier.height(2.dp))
-                            BasicText("Next: ${nextRung.title}", style = TextStyle(color = Ink.AMBER, fontSize = 11.sp))
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(32.dp)
-                                .clip(CircleShape)
-                                .background(Ink.SURFACE_3),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            BasicText("✓", style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 14.sp))
-                        }
-                    }
-                }
-            }
-        }
-
         // 7. Motivational Quote Footer
         item {
             Spacer(Modifier.height(12.dp))
@@ -1000,7 +985,12 @@ fun HabitQuantityRow(
     val context = LocalContext.current
     var rowCenter by remember { mutableStateOf(Offset.Zero) }
 
-    val total = HabitMasterStore.getDayTotalQuantity(context, habit.id, epochDay)
+    val readingRevision by rocks.ndot.widgets.instruments.folio.BookStore.sessionsFlow.collectAsState()
+    val bookRevision by rocks.ndot.widgets.instruments.folio.BookStore.booksFlow.collectAsState()
+    val revision by HabitMasterStore.revision.collectAsState()
+    val total = remember(habit, epochDay, readingRevision, bookRevision, revision) {
+        HabitMasterStore.getDayTotalQuantity(context, habit.id, epochDay)
+    }
     val ratio = if (habit.target > 0.0) total / habit.target else 0.0
     val tier = ScoreEngine.tier(ratio)
     val pct = (ratio * 100).roundToInt()
@@ -1008,6 +998,8 @@ fun HabitQuantityRow(
     GlassPanel(
         modifier = Modifier
             .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(if(ratio>=1.0) Color(0xFF28200B) else Color(0xFF0C0D10))
             .onGloballyPositioned { coords ->
                 val p = coords.positionInRoot()
                 rowCenter = Offset(p.x + coords.size.width / 2f, p.y + coords.size.height / 2f)
@@ -1022,7 +1014,7 @@ fun HabitQuantityRow(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
                             .size(24.dp)
@@ -1034,7 +1026,7 @@ fun HabitQuantityRow(
                     }
                     Spacer(Modifier.width(8.dp))
                     BasicText(
-                        text = habit.name,
+                        text = habit.name, modifier=Modifier.weight(1f,fill=false),
                         style = TextStyle(color = Ink.TEXT_WARM, fontSize = 14.sp, fontWeight = FontWeight.Bold)
                     )
                     Spacer(Modifier.width(6.dp))
@@ -1053,9 +1045,10 @@ fun HabitQuantityRow(
                     val isDone = total >= 1.0
                     Box(
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(44.dp)
                             .clip(CircleShape)
-                            .background(if (isDone) Ink.SAGE else Ink.SURFACE_3)
+                            .background(if (isDone) Color(0xFFFFCB48) else Color(0xFF14151A))
+                            .border(2.dp, if(isDone) Color(0xFFFFE39B) else Color(0xFFEBDFBC),CircleShape)
                             .clickable { onToggleDone(rowCenter) },
                         contentAlignment = Alignment.Center
                     ) {
@@ -1065,12 +1058,25 @@ fun HabitQuantityRow(
                     }
                 } else {
                     BasicText(
-                        text = "${total.toInt()} / ${habit.target.toInt()} ${habit.unit}",
+                        text = (if(ratio>=1.0) "✓ " else "") + "${total.toInt()} / ${habit.target.toInt()} ${habit.unit}",
                         style = TextStyle(color = Ink.TEXT_WARM, fontSize = 13.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold)
                     )
                 }
             }
 
+            val reps = remember(revision,readingRevision,bookRevision,habit,epochDay) {
+                val days=HabitMasterStore.getEntries(context).asSequence().filter { it.habitId==habit.id }.map { it.epochDay }.toMutableSet()
+                if(habit.autoSource!=AutoSource.NONE) days.addAll(readingRevision.map { rocks.ndot.widgets.instruments.folio.readingDay(it.timestampMillis) })
+                days.count { it in habit.startEpochDay..epochDay && HabitMasterStore.getDayTotalQuantity(context,habit.id,it)>=habit.target }
+            }
+            Spacer(Modifier.height(8.dp))
+            BasicText("Chapter "+(1+maxOf(0,reps-1)/60)+"  ·  "+reps+" days completed",style=TextStyle(color=Color(0xFFE9D6A6),fontSize=11.sp))
+            Spacer(Modifier.height(6.dp))
+            Canvas(Modifier.fillMaxWidth().height(5.dp)) {
+                val step=size.width/60
+                for(i in 0 until 60) drawRect(if(i<reps%60 || reps>0 && reps%60==0) Color(0xFFFFC854) else Color(0xFF5D584F),
+                    Offset(i*step,0f), Size(step*(if(i%10==9) .4f else .79f),size.height))
+            }
             if (habit.measure != Measure.DONE) {
                 Spacer(Modifier.height(8.dp))
 
@@ -1257,29 +1263,11 @@ private fun CityTabContent(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.clickable(onClick = onOpenTitles)
-                ) {
-                    BasicText(
-                        currentTitle.label.uppercase(),
-                        style = TextStyle(
-                            fontFamily = Fonts.mono,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp,
-                            color = Ink.AMBER,
-                            letterSpacing = 1.sp
-                        )
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    BasicText("ⓘ", style = labelStyle(Ink.TEXT_MUTED_V4, 11.sp))
-                    Spacer(Modifier.width(10.dp))
-                    BasicText(
-                        "$buildingsBuilt structures · $lifetimeBricks bricks",
-                        style = labelStyle(Ink.TEXT_MUTED_V4, 10.sp).copy(fontFamily = Fonts.mono)
-                    )
+                Column(Modifier.weight(1f).clickable(onClick=onOpenTitles).padding(end=8.dp)) {
+                    BasicText(currentTitle.label.uppercase()+"  ⓘ",style=labelStyle(Ink.AMBER,13.sp,FontWeight.Bold))
+                    Spacer(Modifier.height(4.dp))
+                    BasicText("$buildingsBuilt structures · $lifetimeBricks bricks",style=labelStyle(Ink.TEXT_MUTED_V4,11.sp))
                 }
-
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (goldDaysCount > 0) {
                         BasicText(

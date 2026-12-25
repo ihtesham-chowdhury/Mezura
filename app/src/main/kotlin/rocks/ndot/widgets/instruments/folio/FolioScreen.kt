@@ -117,6 +117,7 @@ import rocks.ndot.widgets.kit.NdotSegmented
 import rocks.ndot.widgets.kit.NdotSheet
 import rocks.ndot.widgets.kit.TextAction
 import rocks.ndot.widgets.kit.ndotScreenInsets
+import rocks.ndot.widgets.instruments.folio.sync.DriveSyncCoordinator
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -200,9 +201,40 @@ fun FolioScreen(
     var sessionEditing by remember { mutableStateOf<rocks.ndot.widgets.instruments.folio.ReadingSessionLog?>(null) }
     var historyOpen by remember { mutableStateOf(false) }
     var historyBook by remember { mutableStateOf<String?>(null) }
-    var driveOpen by remember { mutableStateOf(false) }
+    var driveSyncMessage by remember { mutableStateOf(DriveSyncCoordinator.lastStatus(context)) }
+    var driveSyncBusy by remember { mutableStateOf(false) }
+    fun runDocumentSync() {
+        if (driveSyncBusy) return
+        driveSyncBusy = true
+        scope.launch {
+            try {
+                driveSyncMessage = DriveSyncCoordinator.syncDocument(context)
+            } catch (error: Exception) {
+                driveSyncMessage = error.message ?: "Sync failed"
+            } finally { driveSyncBusy = false }
+        }
+    }
+    val openSyncDocument = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            runCatching { DriveSyncCoordinator.connectDocument(context, uri) }
+                .onSuccess { runDocumentSync() }
+                .onFailure { driveSyncMessage = it.message }
+        }
+    }
+    val createSyncDocument = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) {
+            runCatching { DriveSyncCoordinator.connectDocument(context, uri) }
+                .onSuccess { runDocumentSync() }
+                .onFailure { driveSyncMessage = it.message }
+        }
+    }
+    fun beginDriveSync() {
+        if (DriveSyncCoordinator.connected(context)) runDocumentSync()
+        else openSyncDocument.launch(arrayOf("application/json", "application/octet-stream", "text/plain"))
+    }
     // Modals
     var showAddSheet by remember { mutableStateOf(false) }
+    var tagging by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
     var contextBook by remember { mutableStateOf<BookItem?>(null) }
@@ -431,6 +463,7 @@ fun FolioScreen(
                                         )
                                         pendingFocusMinutes = null
                                         if (updated != null) {
+                                            selectedTabIdx = 0
                                             if (!wasCompleted && updated.isCompletedBook) {
                                                 completionFlowState = BookCompletionFlowState.AwaitingStarRating(
                                                     book = updated,
@@ -466,8 +499,7 @@ fun FolioScreen(
                             )
                         }
                     }
-                    3 -> Box(Modifier.fillMaxSize().padding(top = with(chromeDensity) { (chromeLimit - chromeOffset).toDp() }).navigationBarsPadding()
-                        .padding(bottom = rocks.ndot.widgets.kit.NavClearance - 14.dp)) {
+                    3 -> Box(Modifier.fillMaxSize().padding(top = with(chromeDensity) { (chromeLimit - chromeOffset).toDp() })) {
                         rocks.ndot.widgets.instruments.folio.sessions.SessionsScreen(
                             books = books, logs = sessions, light = false, styleKey = sessionsStyle,
                             onStyle = { sessionsStyle = it; sessionsPrefs.edit().putString("style", it).apply() },
@@ -572,31 +604,27 @@ fun FolioScreen(
                     }
                 }
 
-                Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=4.dp),
+                Row(Modifier.fillMaxWidth().padding(horizontal=16.dp,vertical=2.dp),
                     verticalAlignment=Alignment.CenterVertically) {
                     val routes=listOf(0,3,2)
                     val labels=listOf("Shelf","Sessions","Stats")
-                    Box(Modifier.weight(1f)) {
-                        rocks.ndot.widgets.instruments.folio.sessions.ReadingTabs(
-                            options=labels, selectedIndex=routes.indexOf(selectedTabIdx),
-                            onSelect={ selectedTabIdx=routes[it]; Feedback.tick(context) },
-                            onLongPressDefault={ i ->
-                                val key=when(routes[i]) { 3 -> "sessions"; 2 -> "stats"; else -> "shelf" }
-                                AppPrefs.setDefault(context,AppPrefs.KEY_DEFAULT_FOLIO_TAB,key,labels[i])
-                                Feedback.lock(context)
-                                Toast.makeText(context,labels[i]+" set as startup tab",Toast.LENGTH_SHORT).show()
-                            })
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    Box(Modifier.size(48.dp),contentAlignment=Alignment.Center) {
-                        rocks.ndot.widgets.instruments.folio.sessions.CounterDial(
-                            active=selectedTabIdx==1, onClick={ selectedTabIdx=1; Feedback.tick(context) },
-                            onLongClick={
-                                AppPrefs.setDefault(context,AppPrefs.KEY_DEFAULT_FOLIO_TAB,"counter","Counter")
-                                Feedback.lock(context)
-                                Toast.makeText(context,"Counter set as startup tab",Toast.LENGTH_SHORT).show()
-                            })
-                    }
+                    rocks.ndot.widgets.instruments.folio.sessions.ReadingTabs(
+                        options=labels, selectedIndex=routes.indexOf(selectedTabIdx),
+                        onSelect={ selectedTabIdx=routes[it]; Feedback.tick(context) },
+                        onLongPressDefault={ i ->
+                            val key=when(routes[i]) { 3 -> "sessions"; 2 -> "stats"; else -> "shelf" }
+                            AppPrefs.setDefault(context,AppPrefs.KEY_DEFAULT_FOLIO_TAB,key,labels[i])
+                            Feedback.lock(context)
+                            Toast.makeText(context,labels[i]+" set as startup tab",Toast.LENGTH_SHORT).show()
+                        })
+                    Spacer(Modifier.weight(1f))
+                    rocks.ndot.widgets.instruments.folio.sessions.CounterDial(
+                        active=selectedTabIdx==1, onClick={ selectedTabIdx=1; Feedback.tick(context) },
+                        onLongClick={
+                            AppPrefs.setDefault(context,AppPrefs.KEY_DEFAULT_FOLIO_TAB,"counter","Counter")
+                            Feedback.lock(context)
+                            Toast.makeText(context,"Counter set as startup tab",Toast.LENGTH_SHORT).show()
+                        })
                 }
             }
         }
@@ -611,7 +639,6 @@ fun FolioScreen(
             onDismiss = { sessionEditorOpen = false; sessionEditing = null }
         )
         if (historyOpen) ReadingSessionsSheet(books, sessions, historyBook, onDismiss = { historyOpen = false; historyBook = null })
-    if (driveOpen) ReadingDriveSheet(onDismiss = { driveOpen = false })
     // Add Book Sheet
         if (showAddSheet) {
             AddBookSheet(
@@ -626,6 +653,7 @@ fun FolioScreen(
         }
 
         // Overflow Sheet: Universal Library Data & Migration
+        if (tagging) CategoryManager(books) { tagging = false }
         if (showOverflowMenu) {
             NdotSheet(onDismiss = { showOverflowMenu = false }) {
                 Column(
@@ -633,9 +661,77 @@ fun FolioScreen(
                         .fillMaxWidth()
                         .verticalScroll(rememberScrollState())
                 ) {
-                BasicText("Reading sessions", Modifier.fillMaxWidth().clickable { showOverflowMenu = false; selectedTabIdx = 3 }.padding(14.dp), style = TextStyle(color = Ink.BRASS, fontSize = 15.sp))
-                BasicText("Google Drive sync", Modifier.fillMaxWidth().clickable { showOverflowMenu = false; driveOpen = true }.padding(14.dp), style = TextStyle(color = Ink.BRASS, fontSize = 15.sp))
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(Ink.SURFACE_2)
+                                .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(14.dp))
+                                .padding(14.dp)
+                        ) {
+                            BasicText("GOOGLE DRIVE SYNC", style = TextStyle(color = Ink.BRASS, fontSize = 12.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold))
+                            Spacer(Modifier.height(5.dp))
+                            BasicText(
+                                text = driveSyncMessage ?: if (DriveSyncCoordinator.connected(context)) "Connected to shared library file." else "Choose an existing PageTrace sync file in Google Drive, or create one below. Use the same file in both apps.",
+                                style = TextStyle(color = if (driveSyncMessage?.contains("fail", true) == true || driveSyncMessage?.contains("error", true) == true) Ink.Red else Ink.TEXT_MUTED_V4, fontSize = 11.sp)
+                            )
+                            val lastSync = DriveSyncCoordinator.lastSyncMillis(context)
+                            if (lastSync > 0L) {
+                                Spacer(Modifier.height(4.dp))
+                                BasicText("Last synced ${Date(lastSync).let { SimpleDateFormat("d MMM, h:mm a", Locale.getDefault()).format(it) } }", style = TextStyle(color = Ink.TEXT_FAINT_V4, fontSize = 10.sp, fontFamily = Fonts.mono))
+                            }
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier.weight(1f).clip(RoundedCornerShape(8.dp))
+                                        .background(Ink.BRASS.copy(alpha = 0.16f)).clickable(enabled = !driveSyncBusy) { beginDriveSync() }
+                                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    BasicText(
+                                        if (driveSyncBusy) "SYNCING…" else if (DriveSyncCoordinator.connected(context)) "FORCE SYNC NOW" else "OPEN SYNC FILE",
+                                        style = TextStyle(color = Ink.TEXT_WARM, fontSize = 10.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold)
+                                    )
+                                }
+                                if (DriveSyncCoordinator.connected(context)) {
+                                    Box(
+                                        modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(Ink.SURFACE_1)
+                                            .clickable { DriveSyncCoordinator.disconnect(context); driveSyncMessage = "Disconnected from background sync" }
+                                            .padding(horizontal = 10.dp, vertical = 10.dp)
+                                    ) {
+                                        BasicText("DISCONNECT", style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 9.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold))
+                                    }
+                                }
+                            }
+                            if (!DriveSyncCoordinator.connected(context)) { BasicText("CREATE NEW SYNC FILE", modifier = Modifier.clickable { createSyncDocument.launch("PageTrace_Mezura_Sync.json") }.padding(10.dp), style = TextStyle(color = Ink.BRASS, fontSize = 11.sp, fontWeight = FontWeight.Bold)) }
+                            if (DriveSyncCoordinator.connected(context)) {
+                                Spacer(Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(Ink.SURFACE_1)
+                                        .clickable {
+                                            val enabled = !DriveSyncCoordinator.periodicEnabled(context)
+                                            DriveSyncCoordinator.setPeriodicEnabled(context, enabled)
+                                            driveSyncMessage = if (enabled) "Automatic sync enabled · every 6 hours" else "Automatic sync paused"
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    BasicText("AUTOMATIC SYNC · EVERY 6 HOURS", style = TextStyle(color = Ink.TEXT_WARM, fontSize = 9.sp, fontFamily = Fonts.mono))
+                                    BasicText(if (DriveSyncCoordinator.periodicEnabled(context)) "ON" else "OFF", style = TextStyle(color = Ink.BRASS, fontSize = 10.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold))
+                                }
+                            }
+                        }
 
+                    Spacer(Modifier.height(18.dp))
+                    BasicText("Batch edit categories", Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+                        .background(Ink.SURFACE_2).clickable { showOverflowMenu = false; tagging = true }.padding(16.dp),
+                        style = TextStyle(color = Ink.TEXT_WARM, fontSize = 15.sp, fontWeight = FontWeight.Bold))
+                    Spacer(Modifier.height(22.dp))
                     BasicText(
                         "LIBRARY DATA & MIGRATION",
                         style = TextStyle(color = Ink.BRASS, fontSize = 13.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold)
@@ -1033,6 +1129,7 @@ fun FolioScreen(
                 onDismiss = { focusBook = null },
                 onSaveSession = { sessionLog ->
                     BookStore.addSession(context, sessionLog)
+                    if (selectedTabIdx == 1) selectedTabIdx = 0
                     val run = rocks.ndot.widgets.instruments.sequence.SequenceEngine.getActiveRun(context)
                     if (run != null && (run.state == rocks.ndot.widgets.instruments.sequence.SequenceState.RUNNING_STEP || run.state == rocks.ndot.widgets.instruments.sequence.SequenceState.PAUSED)) {
                         rocks.ndot.widgets.instruments.sequence.SequenceEngine.onStepCompleted(context, metadata = "Pages ${sessionLog.startPage}–${sessionLog.endPage}")
@@ -1080,6 +1177,7 @@ fun FolioScreen(
                 onDismiss = { logPastBook = null },
                 onSave = { sessionLog ->
                     BookStore.addSession(context, sessionLog)
+                    if (selectedTabIdx == 1) selectedTabIdx = 0
                     val wasCompleted = b.status == BookStatus.COMPLETED
                     val nextCurrentPage = maxOf(b.currentPage, sessionLog.endPage).coerceAtMost(b.totalPages)
                     val isNowCompleted = nextCurrentPage >= b.totalPages && b.totalPages > 0

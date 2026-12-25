@@ -114,12 +114,7 @@ fun BookcaseCustomizationSheet(
     var isOpenByDefault by remember {
         mutableStateOf(AppPrefs.isBookcaseViewDefault(context))
     }
-    var lightWarmth by remember {
-        mutableIntStateOf(0) // 0: WARM 2700K, 1: NEUTRAL 5000K
-    }
-    var darkSurround by remember {
-        mutableStateOf(true)
-    }
+
 
     var harmony by remember(currentPrefs.shelfHarmony) { mutableStateOf(currentPrefs.shelfHarmony) }
     var roomNote by remember(currentPrefs.roomNote) { mutableStateOf(currentPrefs.roomNote) }
@@ -224,16 +219,6 @@ fun BookcaseCustomizationSheet(
                 // Live Wall Backdrop Canvas
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     BookcaseThemeEngine.drawShelfWall(this, previewWall, size, isCoverGallery)
-                    if (lightWarmth == 0) {
-                        // Subtle warm keylight overlay from top-left (135°)
-                        drawRect(
-                            brush = Brush.radialGradient(
-                                colors = listOf(Color(0x22FFE099), Color.Transparent),
-                                center = Offset(size.width * 0.25f, size.height * 0.2f),
-                                radius = size.width * 0.9f
-                            )
-                        )
-                    }
                 }
 
                 // Sample books and objects resting on the ledge
@@ -497,48 +482,10 @@ fun BookcaseCustomizationSheet(
 
                     Spacer(Modifier.height(18.dp))
 
-                    // Lighting Tone & Surround Controls
                     BasicText(
-                        "LIGHTING & SURROUND",
+                        "SHADOWS",
                         style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 10.sp, fontFamily = Fonts.mono, fontWeight = FontWeight.Bold, letterSpacing = 0.8.sp)
                     )
-                    Spacer(Modifier.height(10.dp))
-
-                    NdotSegmented(
-                        options = listOf("WARM (2700K)", "NEUTRAL (5000K)"),
-                        selectedIndex = lightWarmth,
-                        onSelect = {
-                            lightWarmth = it
-                            Feedback.tick(context)
-                        }
-                    )
-
-                    Spacer(Modifier.height(12.dp))
-
-                    // Dark-mode surround toggle
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(Ink.SURFACE_2)
-                            .border(1.dp, Ink.HAIRLINE_V4, RoundedCornerShape(10.dp))
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            BasicText("Dark-Mode Surround", style = TextStyle(color = Ink.TEXT_WARM, fontSize = 12.sp, fontWeight = FontWeight.Medium))
-                            BasicText("Frame warm bookcase interior with dark obsidian surrounding chrome", style = TextStyle(color = Ink.TEXT_MUTED_V4, fontSize = 10.sp))
-                        }
-                        Toggle(
-                            checked = darkSurround,
-                            onChange = {
-                                darkSurround = it
-                                Feedback.tick(context)
-                            }
-                        )
-                    }
-
                     Spacer(Modifier.height(10.dp))
 
                     // Shadows Toggle

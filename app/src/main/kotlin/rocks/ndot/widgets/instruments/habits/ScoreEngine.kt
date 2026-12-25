@@ -379,7 +379,7 @@ object ScoreEngine {
             val isRest = dayEntries.any { it.kind == EntryKind.REST }
             if (isRest) continue
 
-            val total = dayEntries.filter { it.kind == EntryKind.LOG }.sumOf { it.quantity } + (autoQuantities[d] ?: 0.0)
+            val total = maxOf(dayEntries.filter { it.kind == EntryKind.LOG }.sumOf { it.quantity }, autoQuantities[d] ?: 0.0)
             val qualifies = qualifies(total, habit.minimum, habit.target)
 
             val isTodayPending = (d == currentEpochDay) && !qualifies
@@ -427,7 +427,7 @@ object ScoreEngine {
         val todayEntries = entriesByDay[d] ?: emptyList()
         val anyQualToday = habits.any { h ->
             val hEntries = todayEntries.filter { it.habitId == h.id }
-            val q = hEntries.filter { it.kind == EntryKind.LOG }.sumOf { it.quantity } + autoQuantities(h.id, d)
+            val q = maxOf(hEntries.filter { it.kind == EntryKind.LOG }.sumOf { it.quantity }, autoQuantities(h.id, d))
             qualifies(q, h.minimum, h.target)
         }
         if (!anyQualToday) {
@@ -438,7 +438,7 @@ object ScoreEngine {
             val dayEntries = entriesByDay[d] ?: emptyList()
             val anyQual = habits.any { h ->
                 val hEntries = dayEntries.filter { it.habitId == h.id }
-                val q = hEntries.filter { it.kind == EntryKind.LOG }.sumOf { it.quantity } + autoQuantities(h.id, d)
+                val q = maxOf(hEntries.filter { it.kind == EntryKind.LOG }.sumOf { it.quantity }, autoQuantities(h.id, d))
                 qualifies(q, h.minimum, h.target)
             }
             if (anyQual) {
@@ -486,7 +486,7 @@ object ScoreEngine {
                     val qManual = hEntries.sumOf { it.quantity }
                     // Sum auto quantities across entries' days or range
                     val qAuto = hEntries.map { it.epochDay }.distinct().sumOf { autoQuantities(h.id, it) }
-                    habitSum += (qManual + qAuto) * h.contributionRatio
+                    habitSum += maxOf(qManual, qAuto) * h.contributionRatio
                 }
                 val totalProgress = manualSum + habitSum
                 (totalProgress / totalRequired).coerceIn(0.0, 1.0)
@@ -571,7 +571,7 @@ object ScoreEngine {
             for (h in dreamHabits) {
                 if (dow in h.daysOfWeek) {
                     totalScheduled++
-                    val q = entries.filter { it.habitId == h.id && it.epochDay == d && it.kind == EntryKind.LOG }.sumOf { it.quantity } + autoQuantities(h.id, d)
+                    val q = maxOf(entries.filter { it.habitId == h.id && it.epochDay == d && it.kind == EntryKind.LOG }.sumOf { it.quantity }, autoQuantities(h.id, d))
                     val r = if (h.target > 0.0) q / h.target else 0.0
                     val c = min(credit(r), 1.2)
                     totalCredit += c

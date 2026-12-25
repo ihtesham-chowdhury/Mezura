@@ -31,10 +31,12 @@ fun FigureControls(
     val fig = if(editing == 0) f1 else f2
     val layer = if(editing == 0) l1 else l2
     val slot = if(editing == 0) s1 else s2
-    val choices = listOf(BookcaseFigurineType.NONE to "None", BookcaseFigurineType.CALICO_CAT to "Cat",
+    val choices = listOf(BookcaseFigurineType.NONE to "None", BookcaseFigurineType.CALICO_CAT to "White Cat",
         BookcaseFigurineType.PILLAR_CANDLE to "Candle", BookcaseFigurineType.BRASS_HOURGLASS to "Hourglass",
         BookcaseFigurineType.POCKET_WATCH to "Clock", BookcaseFigurineType.BANKERS_LAMP to "Lamp",
-        BookcaseFigurineType.OWL_BOOKENDS to "Owl", BookcaseFigurineType.POTTED_POTHOS to "Plant")
+        BookcaseFigurineType.OWL_BOOKENDS to "Tawny Owl",
+        BookcaseFigurineType.CARAMEL_OWLET to "Caramel Owl",
+        BookcaseFigurineType.GINGER_CAT to "Ginger Cat", BookcaseFigurineType.POTTED_POTHOS to "Plant")
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if(gallery) {
             BasicText("Figures appear in the other shelf layouts.", style = TextStyle(color=Ink.TEXT_MUTED_V4,fontSize=13.sp))
@@ -82,14 +84,14 @@ fun FigureControls(
                     FigurineHorizontalSlot.LEFT_END -> "Left"; FigurineHorizontalSlot.MIDDLE -> "Middle"; FigurineHorizontalSlot.RIGHT_END -> "Right"
                 }}", Modifier.padding(start=4.dp), style=TextStyle(color=if(selected) Ink.BRASS else Ink.TEXT_MUTED_V4,fontSize=12.sp))
             }
-            choices.chunked(4).forEach { group ->
+            choices.chunked(2).forEach { group ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement=Arrangement.spacedBy(4.dp)) {
                     group.forEach { (type,label) ->
                         val selected = fig == type
                         Box(Modifier.weight(1f).heightIn(min=48.dp).clip(RoundedCornerShape(6.dp))
                             .background(Ink.SURFACE_2).border(1.dp,if(selected) Ink.BRASS else Ink.HAIRLINE_V4,RoundedCornerShape(6.dp))
                             .clickable { onFigure(editing,type) },contentAlignment=Alignment.Center) {
-                            BasicText(label,style=TextStyle(color=if(selected) Ink.BRASS else Ink.TEXT_WARM,fontSize=11.sp))
+                            BasicText(label,Modifier.padding(6.dp),style=TextStyle(textAlign=androidx.compose.ui.text.style.TextAlign.Center,color=if(selected) Ink.BRASS else Ink.TEXT_WARM,fontSize=11.sp))
                         }
                     }
                 }

@@ -56,10 +56,37 @@ class WidgetSettingsActivity : AppCompatActivity() {
             startActivity(MainActivity.openIntent(this, "stopwatch"))
         }
 
-        buildColourChips()
+        val tabs = listOf(binding.widgetTime,binding.widgetCalendar,binding.widgetHabits)
+        val panels = listOf(binding.timePanel,binding.calendarPanel,binding.habitPanel)
+        fun select(index:Int) {
+            tabs.forEachIndexed { i, tab ->
+                tab.backgroundTintList = ColorStateList.valueOf(if(i==index) 0xFFFF5652.toInt() else 0xFF26272B.toInt())
+                tab.setTextColor(if(i==index) Color.BLACK else Color.WHITE)
+                panels[i].visibility = if(i==index) android.view.View.VISIBLE else android.view.View.GONE
+            }
+        }
+        tabs.forEachIndexed { i, tab -> tab.setOnClickListener { select(i) } }
+        select(2)
+        val manager=android.appwidget.AppWidgetManager.getInstance(this)
+        val provider=android.content.ComponentName(this,rocks.ndot.widgets.widgets.HabitsWidgetProvider::class.java)
+        binding.editHabits.setOnClickListener {
+            val ids = manager.getAppWidgetIds(provider)
+            fun launch(id:Int) {
+                startActivity(Intent(this,rocks.ndot.widgets.widgets.HabitsWidgetConfigActivity::class.java)
+                    .putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_ID,id))
+            }
+            if(ids.isEmpty()) launch(0) else android.app.AlertDialog.Builder(this)
+                .setTitle("Choose a widget")
+                .setItems((listOf("New widget defaults")+ids.map { "Habits #"+it }).toTypedArray()) { _, index -> launch(if(index==0) 0 else ids[index-1]) }.show()
+        }
+        binding.addHabits.setOnClickListener {
+            if(android.os.Build.VERSION.SDK_INT<26 || !manager.isRequestPinAppWidgetSupported ||
+                !manager.requestPinAppWidget(provider,null,null))
+                android.widget.Toast.makeText(this,"Long press the home screen and select Widgets → Mezura → Habits",android.widget.Toast.LENGTH_LONG).show()
+        }
         buildCalendarChips()
         buildDialChips()
-        setUpTransparencySlider()
+
     }
 
     override fun onResume() {
@@ -69,56 +96,6 @@ class WidgetSettingsActivity : AppCompatActivity() {
     }
 
     // ---- appearance -------------------------------------------------------------------
-
-    private fun buildColourChips() {
-        binding.colourChipGroup.removeAllViews()
-        Appearance.PALETTE.forEach { swatch ->
-            val chip = Chip(this).apply {
-                text = "    "
-                isCheckable = true
-                chipBackgroundColor = ColorStateList.valueOf(swatch.color)
-                chipStrokeWidth = resources.displayMetrics.density * 2
-                contentDescription = swatch.id
-                setOnClickListener {
-                    Appearance.setAccent(this@WidgetSettingsActivity, swatch.color)
-                    markSelectedSwatch()
-                    applyEverywhere()
-                }
-            }
-            binding.colourChipGroup.addView(chip)
-        }
-        markSelectedSwatch()
-    }
-
-    private fun markSelectedSwatch() {
-        val current = Appearance.accent(this)
-        Appearance.PALETTE.forEachIndexed { index, swatch ->
-            val chip = binding.colourChipGroup.getChildAt(index) as? Chip ?: return@forEachIndexed
-            val selected = swatch.color == current
-            chip.isChecked = selected
-            chip.chipStrokeColor = ColorStateList.valueOf(if (selected) Color.BLACK else Color.TRANSPARENT)
-        }
-    }
-
-    private fun setUpTransparencySlider() {
-        val percent = Appearance.alphaPercent(this)
-        binding.transparencySlider.value = percent.toFloat()
-        showTransparencyValue(percent)
-
-        binding.transparencySlider.addOnChangeListener { _, value, fromUser ->
-            if (!fromUser) return@addOnChangeListener
-            val newPercent = value.toInt()
-            Appearance.setAlphaPercent(this, newPercent)
-            showTransparencyValue(newPercent)
-            applyEverywhere()
-        }
-    }
-
-    private fun showTransparencyValue(percent: Int) {
-        binding.transparencyValue.text = getString(R.string.settings_opacity_value, percent)
-    }
-
-    // ---- calendar widget --------------------------------------------------------------
 
     private fun buildCalendarChips() {
         binding.calendarStyleChipGroup.removeAllViews()
@@ -196,7 +173,7 @@ class WidgetSettingsActivity : AppCompatActivity() {
         refreshPreviews()
         CalendarWidgetProvider.updateAll(this)
         StopwatchWidgetProvider.updateAll(this)
-        AgeWidgetProvider.updateAll(this)
+        rocks.ndot.widgets.widgets.HabitsWidget.updateAll(this)
     }
 
     private fun refreshPreviews() {
@@ -224,7 +201,14 @@ class WidgetSettingsActivity : AppCompatActivity() {
             )
         )
 
-        binding.previewAge.setImageBitmap(Shapes.pill(px(180), px(80), body))
+        val store=rocks.ndot.widgets.instruments.habits.HabitMasterStore
+        val selected=rocks.ndot.widgets.widgets.HabitsWidget.selected(this,0)
+        val habits=store.getHabits(this)
+        val rows=if(selected.isEmpty()) habits.take(3) else selected.mapNotNull { id -> habits.find { it.id==id } }
+        binding.habitPreview.text=rows.joinToString("\n") { h ->
+            val n=store.getDayTotalQuantity(this,h.id,store.today())
+            (if(n>=h.target) "✓   " else "○   ")+h.name+if(h.target>1) "    "+n.toInt()+"/"+h.target.toInt() else ""
+        }.ifBlank { "Create a habit in Habits to get started." }
     }
 
     // ---- permissions ------------------------------------------------------------------

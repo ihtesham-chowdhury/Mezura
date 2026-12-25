@@ -248,6 +248,13 @@ fun DreamCard(
 
             Spacer(Modifier.height(10.dp))
 
+            val completedStages = dream.rungs.count { it.isDone }
+            val nextStage = dream.rungs.firstOrNull { !it.isDone }
+            if(dream.rungs.isNotEmpty()) {
+                BasicText("Stage "+completedStages+" / "+dream.rungs.size+"   ·   "+(nextStage?.let { "Next · "+it.title } ?: "All stages complete"),
+                    style=TextStyle(color=Ink.BRASS,fontSize=13.sp,fontWeight=FontWeight.Bold))
+                Spacer(Modifier.height(10.dp))
+            }
             // Ladder: horizontal timeline of rungs
             Row(
                 modifier = Modifier.fillMaxWidth(),

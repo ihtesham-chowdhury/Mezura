@@ -1,0 +1,16 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/habits_widget_card" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:paddingHorizontal="14dp" android:paddingVertical="6dp">
+    <TextView android:id="@+id/habits_widget_title" android:layout_width="match_parent"
+        android:layout_height="24dp" android:textColor="#FFBC49" android:text="HABITS" android:textSize="12sp"
+        android:fontFamily="monospace" android:gravity="center_vertical" />
+    <TextView android:id="@+id/habits_widget_row_1" android:layout_width="match_parent"
+        android:layout_height="48dp" android:gravity="center_vertical" android:textColor="#FFFFFF"
+        android:textSize="14sp" android:maxLines="1" android:ellipsize="end" />
+    <TextView android:id="@+id/habits_widget_row_2" android:layout_width="match_parent"
+        android:layout_height="48dp" android:gravity="center_vertical" android:textColor="#FFFFFF"
+        android:textSize="14sp" android:maxLines="1" android:ellipsize="end" />
+    <TextView android:id="@+id/habits_widget_row_3" android:layout_width="match_parent"
+        android:layout_height="48dp" android:gravity="center_vertical" android:textColor="#FFFFFF"
+        android:textSize="14sp" android:maxLines="1" android:ellipsize="end" />
+</LinearLayout>

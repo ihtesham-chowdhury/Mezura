@@ -28,7 +28,8 @@ object Ink {
     val Text = Color(0xFFF2F2F2)
     val Muted = Color(0xFF8E8E8E)
     val Faint = Color(0xFF4A4A4A)
-    val Red = Color(0xFFD71921)
+    val activeTheme = androidx.compose.runtime.mutableStateOf(ColorTheme.CLASSIC)
+    val Red get() = activeTheme.value.accent
 
     // v4 Design Tokens (§4.1)
     val GROUND = Color(0xFF0A0B0D)
@@ -40,9 +41,9 @@ object Ink {
     val TEXT_MUTED_V4 = Color(0xFF9A968E)
     val TEXT_FAINT_V4 = Color(0xFF5E5C58)
 
-    val AMBER = Color(0xFFFFB14A)
+    val AMBER get() = if(activeTheme.value==ColorTheme.CLASSIC) Color(0xFFFFB14A) else activeTheme.value.accent
     val AMBER_DEEP = Color(0xFFE0872B)
-    val BRASS = Color(0xFFE8B25C)
+    val BRASS get() = if(activeTheme.value==ColorTheme.CLASSIC) Color(0xFFE8B25C) else activeTheme.value.accent
     val LED = Color(0xFFFFD08A)
     val VERMILION = Color(0xFFE5533D)
     val SAGE = Color(0xFF9CC5A1)

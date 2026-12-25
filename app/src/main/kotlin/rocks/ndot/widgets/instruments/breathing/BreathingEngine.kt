@@ -84,25 +84,24 @@ class BreathingEngine(
     fun tick(context: Context, deltaMs: Long) {
         if (state != State.RUNNING) return
 
-        sessionRemainingMs = (sessionRemainingMs - deltaMs).coerceAtLeast(0L)
-        if (sessionRemainingMs <= 0L) {
+        val appliedMs = deltaMs.coerceIn(0L, sessionRemainingMs)
+        sessionRemainingMs -= appliedMs
+        phaseElapsedMs += appliedMs
+        var crossedBoundary = false
+        while (phaseElapsedMs >= currentPhase.durationMs) {
+            phaseElapsedMs -= currentPhase.durationMs
+            phaseIndex++
+            if (phaseIndex == protocol.phases.size) {
+                phaseIndex = 0
+                completedCycles++
+            }
+            crossedBoundary = true
+        }
+        if (sessionRemainingMs == 0L) {
             state = State.COMPLETED
             Feedback.play(context, Feedback.Sound.CHIME)
             Feedback.haptic(context, Feedback.Haptic.DONE)
-            return
-        }
-
-        phaseElapsedMs += deltaMs
-        val dur = currentPhase.durationMs
-        if (phaseElapsedMs >= dur) {
-            phaseElapsedMs -= dur
-            val nextIndex = phaseIndex + 1
-            if (nextIndex >= protocol.phases.size) {
-                phaseIndex = 0
-                completedCycles++
-            } else {
-                phaseIndex = nextIndex
-            }
+        } else if (crossedBoundary) {
             triggerPhaseCue(context, currentPhase)
         }
     }

@@ -315,6 +315,23 @@ object BookStore {
     }
 
     @Synchronized
+    fun tagBooks(context: Context, ids: Set<String>, category: String, remove: Boolean) {
+        val tag = category.trim()
+        if (tag.isBlank() || ids.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val updated = loadAll(context).map { book ->
+            if (book.id !in ids) book else {
+                val present = book.categories.any { it.trim().equals(tag, true) }
+                if (present != remove) book else book.copy(
+                    categories = if (remove) book.categories.filterNot { it.trim().equals(tag, true) } else book.categories + tag,
+                    updatedAtEpochMillis = now
+                )
+            }
+        }
+        saveAll(context, updated)
+    }
+
+    @Synchronized
     fun upsertBook(context: Context, book: BookItem) {
         val maxLimit = if (book.trackMode == BookTrackMode.PERCENTAGE) 100 else book.totalPages
         val sanitized = book.copy(currentPage = book.currentPage.coerceIn(0, maxLimit), updatedAtEpochMillis = System.currentTimeMillis())
@@ -525,6 +542,7 @@ object BookStore {
         FolioStoreIo.write(context, root)
         cachedSessions = sessions
         _sessionsFlow.value = sessions
+        runCatching { rocks.ndot.widgets.widgets.HabitsWidget.updateAll(context) }
     }
 
     @Synchronized

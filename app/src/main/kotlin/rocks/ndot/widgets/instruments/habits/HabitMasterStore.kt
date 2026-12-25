@@ -24,6 +24,19 @@ object HabitMasterStore {
 
     // In-memory cache
     private var cachedHabits: MutableList<HabitItem>? = null
+    private val changes = kotlinx.coroutines.flow.MutableStateFlow(0L)
+    val revision: kotlinx.coroutines.flow.StateFlow<Long> = changes
+
+    internal fun readingLink(habit: HabitItem): HabitItem {
+        if(habit.autoSource != AutoSource.NONE || habit.period != Period.DAY) return habit
+        val match = Regex("""(?i)^read(?:ing)?\s+(\d+)\s*(min(?:ute)?s?|pages?|pgs?)$""").matchEntire(habit.name.trim()) ?: return habit
+        val n = match.groupValues[1].toIntOrNull()?.takeIf { it > 0 } ?: return habit
+        val time = match.groupValues[2].startsWith("m",true)
+        return habit.copy(autoSource=if(time) AutoSource.FOLIO_MINUTES else AutoSource.FOLIO_PAGES,
+            target=if(habit.measure==Measure.DONE || habit.target<=1.0) n.toDouble() else habit.target,
+            unit=if(time) "min" else "pages",measure=if(time) Measure.MINUTES else Measure.COUNT)
+    }
+
     private var cachedEntries: MutableList<Entry>? = null
     private var cachedGoals: MutableList<Goal>? = null
     private var cachedProgress: MutableList<GoalProgress>? = null
@@ -113,7 +126,9 @@ object HabitMasterStore {
                     )
                 )
             }
-            cachedHabits = habits
+            cachedHabits = habits.map { item ->
+                if(root.optBoolean("readingLinksReviewed",false)) item else readingLink(item)
+            }.toMutableList()
 
             // 2. Entries
             val entriesArr = root.optJSONArray("entries") ?: JSONArray()
@@ -542,12 +557,15 @@ object HabitMasterStore {
             notesObj.put(day.toString(), note)
         }
         root.put("dayNotes", notesObj)
+        root.put("readingLinksReviewed",true)
 
         // Atomic write
         val file = getStorageFile(context)
         val tempFile = File(context.filesDir, "$FILE_NAME.tmp")
         tempFile.writeText(root.toString())
         tempFile.renameTo(file)
+        changes.value++
+        runCatching { rocks.ndot.widgets.widgets.HabitsWidget.updateAll(context) }
     }
 
     // -------------------------------------------------------------------------
@@ -849,7 +867,7 @@ object HabitMasterStore {
             ?.filter { it.habitId == habitId && it.epochDay == epochDay && it.kind == EntryKind.LOG }
             ?.sumOf { it.quantity } ?: 0.0
         val auto = getAutoSourceQuantity(context, habit.autoSource, epochDay)
-        return manual + auto
+        return if (habit.autoSource == AutoSource.NONE) manual else maxOf(manual, auto)
     }
 
     fun getAutoSourceQuantity(context: Context, autoSource: AutoSource, epochDay: Long): Double {
@@ -870,7 +888,11 @@ object HabitMasterStore {
         if (habits.isEmpty() && entries.isEmpty()) return 0
 
         val scheduledHabits = habits.filter { it.period == Period.DAY }
-        val allDays = entries.map { it.epochDay }.distinct().sorted()
+        val readingDays = if (scheduledHabits.any { it.autoSource != AutoSource.NONE }) {
+            rocks.ndot.widgets.instruments.folio.BookStore.getSessionsImmediate(context)
+                .map { rocks.ndot.widgets.instruments.folio.readingDay(it.timestampMillis) }
+        } else emptyList()
+        val allDays = (entries.map { it.epochDay } + readingDays).distinct().filter { it <= today() }.sorted()
         var totalBricks = 0
 
         for (day in allDays) {
@@ -879,10 +901,9 @@ object HabitMasterStore {
             val dow = java.time.LocalDate.ofEpochDay(day).dayOfWeek.value
 
             scheduledHabits.forEach { h ->
-                if (dow in h.daysOfWeek) {
+                if (dow in h.daysOfWeek && day >= h.startEpochDay && (h.archivedEpochDay ?: Long.MAX_VALUE) > day) {
                     scheduledTodayCount++
-                    val q = entries.filter { it.habitId == h.id && it.epochDay == day && it.kind == EntryKind.LOG }.sumOf { it.quantity } +
-                            getAutoSourceQuantity(context, h.autoSource, day)
+                    val q = getDayTotalQuantity(context, h.id, day)
                     if (ScoreEngine.qualifies(q, h.minimum, h.target)) {
                         dayQualCount++
                     }
@@ -918,8 +939,7 @@ object HabitMasterStore {
         habits.filter { it.period == Period.DAY }.forEach { h ->
             if (dow in h.daysOfWeek) {
                 scheduledCount++
-                val q = entries.filter { it.habitId == h.id && it.epochDay == today && it.kind == EntryKind.LOG }.sumOf { it.quantity } +
-                        getAutoSourceQuantity(context, h.autoSource, today)
+                val q = getDayTotalQuantity(context,h.id,today)
                 if (ScoreEngine.qualifies(q, h.minimum, h.target)) {
                     qualCount++
                 }
@@ -964,8 +984,7 @@ object HabitMasterStore {
         scheduled.forEach { h ->
             val w = h.weight.factor
             totalWeight += w
-            val q = dayEntries.filter { it.habitId == h.id && it.kind == EntryKind.LOG }.sumOf { it.quantity } +
-                    getAutoSourceQuantity(context, h.autoSource, epochDay)
+            val q = getDayTotalQuantity(context,h.id,epochDay)
             val r = if (h.target > 0.0) q / h.target else 0.0
             val c = ScoreEngine.credit(r)
             completionWeight += w * kotlin.math.min(c, 1.0)
@@ -1007,18 +1026,53 @@ object HabitMasterStore {
  * Keyed by local day, deriving directly from canonical instrument records.
  */
 object AutoQuantityProvider {
+    // Each store write replaces the list. Cache one aggregate per snapshot and zone.
+    private var booksSnapshot: Any? = null
+    private var sessionsSnapshot: Any? = null
+    private var zone: java.time.ZoneId? = null
+    private var totals = emptyMap<Long, DoubleArray>()
+
+    @Synchronized
+    private fun reading(context: Context, day: Long, source: AutoSource): Double {
+        val books = rocks.ndot.widgets.instruments.folio.BookStore.getBooksImmediate(context)
+        val sessions = rocks.ndot.widgets.instruments.folio.BookStore.getSessionsImmediate(context)
+        val currentZone = java.time.ZoneId.systemDefault()
+        if(booksSnapshot !== books || sessionsSnapshot !== sessions || zone!=currentZone) {
+            val live = books.associateBy { it.id }
+            val days = mutableMapOf<Long,DoubleArray>()
+            val seen = HashSet<String>()
+            for(log in sessions) {
+                val book=live[log.bookId] ?: continue
+                if(!seen.add(log.id)) continue
+                val values=days.getOrPut(rocks.ndot.widgets.instruments.folio.readingDay(log.timestampMillis)) { DoubleArray(3) }
+                values[0]+=log.durationSeconds.coerceAtLeast(0).toDouble()
+                if(book.trackMode!=rocks.ndot.widgets.instruments.folio.BookTrackMode.PERCENTAGE)
+                    values[1]+=log.pagesRead.coerceAtLeast(0).toDouble()
+            }
+            for(book in books) {
+                val stamp=book.finishedEpochMillis ?: continue
+                if(book.isCompletedBook) days.getOrPut(rocks.ndot.widgets.instruments.folio.readingDay(stamp)) { DoubleArray(3) }[2]++
+            }
+            totals=days
+            zone=currentZone
+            sessionsSnapshot=sessions
+            booksSnapshot=books
+        }
+        val row=totals[day] ?: return 0.0
+        return when(source) {
+            AutoSource.FOLIO_MINUTES -> row[0]/60.0
+            AutoSource.FOLIO_PAGES -> row[1]
+            else -> row[2]
+        }
+    }
     fun getQuantity(context: Context, source: AutoSource, epochDay: Long): Double {
+        if (epochDay > HabitMasterStore.today()) return 0.0
         val dayStart = epochDay * 86_400_000L
         val dayEnd = dayStart + 86_400_000L
 
         return when (source) {
             AutoSource.NONE -> 0.0
-            AutoSource.FOLIO_PAGES -> rocks.ndot.widgets.instruments.folio.BookStore.loadSessions(context)
-                .filter { rocks.ndot.widgets.instruments.folio.readingDay(it.timestampMillis) == epochDay }.sumOf { it.pagesRead }.toDouble()
-            AutoSource.FOLIO_MINUTES -> rocks.ndot.widgets.instruments.folio.BookStore.loadSessions(context)
-                .filter { rocks.ndot.widgets.instruments.folio.readingDay(it.timestampMillis) == epochDay }.sumOf { it.durationSeconds } / 60.0
-            AutoSource.FOLIO_BOOKS_COMPLETED -> rocks.ndot.widgets.instruments.folio.BookStore.loadAll(context)
-                .count { it.isCompletedBook && it.finishedEpochMillis?.let { stamp -> rocks.ndot.widgets.instruments.folio.readingDay(stamp) == epochDay } == true }.toDouble()
+            AutoSource.FOLIO_PAGES, AutoSource.FOLIO_MINUTES, AutoSource.FOLIO_BOOKS_COMPLETED -> reading(context,epochDay,source)
             AutoSource.FOCUS_MINUTES -> {
                 val events = rocks.ndot.widgets.instruments.trace.TraceLedger.getDayEvents(context, epochDay)
                 val focusSec = events.filter { it.activityType == rocks.ndot.widgets.instruments.trace.ActivityType.FOCUS }
